@@ -157,6 +157,22 @@ export function openOutputMenu(anchor, { node, project, client }) {
   showMenu(m, anchor);
 }
 
+/** `n` est-il `node` lui-même ou l'une de ses parallèles (de proche en proche) ? */
+function isBelow(project, n, node) {
+  for (let x = n, k = 0; x && k < 64; k++) {
+    if (x.id === node.id) return true;
+    x = x.parent == null ? null : (project?.nodes ?? []).find((o) => o.id === x.parent);
+  }
+  return false;
+}
+
+/** Choix de la piste ou du bus auquel rattacher un bus (ancienne piste parallèle) : il se range sous elle dans le mixeur et la timeline. */
+function openAttachMenu(anchor, { node, client, cands }) {
+  const m = menuEl();
+  for (const c of cands) m.append(item(c.name, () => client.send({ type: "set_track_parent", node: node.id, parent: c.id })));
+  showMenu(m, anchor);
+}
+
 /** La piste dont `node` est la parallèle (un envoi de la piste vers `node` qui suit son muet), ou `null`. */
 export function parallelParent(project, node) {
   return (project?.nodes || []).find((n) => (n.sends || []).some((s) => s.to === node.id && s.follow)) || null;
@@ -234,6 +250,11 @@ export function openTrackMenu(anchor, { node, project, client }) {
   if (node.kind !== "bus") m.append(item("Entrée d'enregistrement…", () => setTimeout(() => openInputMenu(anchor, { node, project, client }), 0)));
   if (!node.is_return) m.append(item("Sortie…", () => setTimeout(() => openOutputMenu(anchor, { node, project, client }), 0)));
   if (node.kind !== "master" && !node.is_return) m.append(item("Piste parallèle…", () => setTimeout(() => openParallelMenu(anchor, { node, project, client }), 0)));
+  if (node.kind === "bus" && !node.is_return) {
+    const cands = (project?.nodes ?? []).filter((n) => n.kind !== "master" && n.id !== node.id && !n.is_return && !isBelow(project, n, node));
+    if (cands.length && node.parent == null) m.append(item("Rattacher à…", () => setTimeout(() => openAttachMenu(anchor, { node, project, client, cands }), 0)));
+    if (node.parent != null) m.append(item("Détacher de sa piste parente", () => client.send({ type: "set_track_parent", node: node.id })));
+  }
   const parent = parallelParent(project, node);
   if (parent) {
     const existing = parent.sends.find((s) => s.to === node.id && s.follow);

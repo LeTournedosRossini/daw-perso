@@ -135,3 +135,36 @@ fn the_parent_link_survives_saving_and_reopening() {
     assert_eq!(node(&ev, "Guitare").parent, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_old_bus_can_be_attached_under_a_track_and_detached_with_one_undo_each() {
+    let mut h = host();
+    let ev = get(&mut h);
+    let guitar = node(&ev, "Guitare").id;
+    let drums = node(&ev, "Batterie").id;
+    let ev = h.command_json(r#"{"type":"add_track","kind":"bus","name":"Libre"}"#);
+    assert!(errors(&ev).is_empty(), "{ev:?}");
+    let bus = node(&get(&mut h), "Libre").id;
+    assert_eq!(node(&get(&mut h), "Libre").parent, None);
+    let ev = h.command_json(&format!(r#"{{"type":"set_track_parent","node":{bus},"parent":{guitar}}}"#));
+    assert!(errors(&ev).is_empty(), "{ev:?}");
+    let ev = get(&mut h);
+    assert_eq!(node(&ev, "Libre").parent, Some(guitar));
+    let n = names(&ev);
+    let g = n.iter().position(|x| x == "Guitare").unwrap();
+    assert_eq!(n[g + 1], "Libre", "rangé juste sous sa parente : {n:?}");
+    // Refus sans trace : une piste, soi-même, la sortie principale, un parent qui est l'une de ses parallèles.
+    for bad in [format!(r#"{{"type":"set_track_parent","node":{guitar},"parent":{drums}}}"#), format!(r#"{{"type":"set_track_parent","node":{bus},"parent":{bus}}}"#)] {
+        assert!(!errors(&h.command_json(&bad)).is_empty(), "{bad}");
+    }
+    assert_eq!(node(&get(&mut h), "Libre").parent, Some(guitar));
+    // Un seul pas d'annulation pour le rattachement et l'ordre.
+    h.command_json(r#"{"type":"undo"}"#);
+    let ev = get(&mut h);
+    assert_eq!(node(&ev, "Libre").parent, None);
+    h.command_json(r#"{"type":"redo"}"#);
+    assert_eq!(node(&get(&mut h), "Libre").parent, Some(guitar));
+    // Détacher.
+    h.command_json(&format!(r#"{{"type":"set_track_parent","node":{bus}}}"#));
+    assert_eq!(node(&get(&mut h), "Libre").parent, None);
+}

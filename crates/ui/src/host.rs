@@ -1496,6 +1496,13 @@ impl Host {
                 let r = self.session.set_node_output(NodeId(node), NodeId(output));
                 self.finish_edit(name, r)
             }
+            Command::SetTrackParent { node, parent } => {
+                if let Some(refused) = self.refuse_while_recording(name) {
+                    return refused;
+                }
+                let r = self.session.set_node_parent(NodeId(node), parent.filter(|&p| p != 0).map(NodeId));
+                self.finish_edit(name, r)
+            }
             Command::MoveTrack { node, before } => {
                 let r = self.session.move_node(NodeId(node), before.map(NodeId));
                 self.finish_edit(name, r)

@@ -1571,6 +1571,26 @@ export class MockEngine extends EngineClient {
         this.#emitProject();
         break;
       }
+      case "set_track_parent":
+        return this.#edit("Rattacher une piste", msg, () => {
+          const n = this.node(msg.node);
+          if (!n) throw new Error(`nœud inconnu : ${msg.node}`);
+          if (n.kind !== "bus" || n.is_return) throw new Error("seul un bus ordinaire peut être rattaché (pas une piste, un retour ni la sortie principale)");
+          const pid = msg.parent ? msg.parent : null;
+          if (pid === null) {
+            delete n.parent;
+            return;
+          }
+          const p = this.node(pid);
+          if (!p || p.kind === "master") throw new Error("parent invalide");
+          const block = this.#family(n);
+          if (p === n || block.includes(p)) throw new Error("parent invalide (la sortie principale, le bus lui-même ou l'une de ses parallèles)");
+          n.parent = p.id;
+          const fam = this.#family(p).filter((x) => !block.includes(x));
+          const last = fam[fam.length - 1] ?? p;
+          for (const b of block) this.project.nodes.splice(this.project.nodes.indexOf(b), 1);
+          this.project.nodes.splice(this.project.nodes.indexOf(last) + 1, 0, ...block);
+        });
       case "set_track_output":
         return this.#edit("Sortie d'une piste", msg, () => {
           const n = this.node(msg.node);

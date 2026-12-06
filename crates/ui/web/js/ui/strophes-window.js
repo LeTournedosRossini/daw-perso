@@ -4,7 +4,7 @@
 // se fait ensuite dans la partition (réserve de paroles, choix « Strophe »).
 
 import { CATEGORIES, CATEGORY_LABELS, sectionColor } from "../section-model.js";
-import { parseStrophesText, strophesToText, withMeta, sectionsFor, uncoveredSections, strophesCommand, layStrophe } from "../strophes-model.js";
+import { parseStrophesText, strophesToText, withMeta, sectionsFor, uncoveredSections, strophesCommand, layStrophe, textFromFile } from "../strophes-model.js";
 import { fnum, fcmp } from "../notes-model.js";
 import { noteOnsets } from "../lyrics-model.js";
 
@@ -74,9 +74,26 @@ export class StrophesWindow {
       ta.value = EXAMPLE;
       ta.dispatchEvent(new Event("input"));
     });
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = ".txt,.lrc,.md,text/plain";
+    file.hidden = true;
+    const imp = h("button", "", "Importer un fichier…");
+    imp.title = "Charge un texte (.txt) : les blocs séparés par une ligne vide deviennent des couplets, les [Marqueurs] sont gardés";
+    imp.addEventListener("click", () => file.click());
+    file.addEventListener("change", async () => {
+      const f = file.files?.[0];
+      file.value = "";
+      if (!f) return;
+      if (f.size > 1_000_000) return this.say?.("Fichier trop gros (1 Mo au plus).");
+      const txt = textFromFile(await f.text());
+      if (!txt) return this.say?.("Aucun texte dans ce fichier.");
+      ta.value = ta.value.trim() ? `${ta.value.trimEnd()}\n\n${txt}` : txt;
+      ta.dispatchEvent(new Event("input"));
+    });
     const close = h("button", "", "Fermer");
     close.addEventListener("click", () => this.close());
-    btns.append(example, close, apply);
+    btns.append(imp, file, example, close, apply);
     form.append(cols, this.foot, lay, btns);
     dlg.append(form);
     dlg.addEventListener("keydown", (e) => {

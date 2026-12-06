@@ -491,6 +491,9 @@ export function validateCommand(m) {
     case "set_track_color":
       if (!isInt(m.node) || m.node === 0) return "set_track_color : node (piste ou bus, pas la sortie principale)";
       return typeof m.color === "string" && /^#[0-9a-fA-F]{6}$/.test(m.color) ? null : "set_track_color : color doit être #rrggbb";
+    case "set_track_parent":
+      if (!isInt(m.node) || m.node === 0) return "set_track_parent : node (un bus)";
+      return m.parent === undefined || m.parent === null || isInt(m.parent) ? null : "set_track_parent : parent (numéro, ou absent pour détacher)";
     case "set_track_output":
       if (!isInt(m.node) || m.node === 0) return "set_track_output : node (piste ou bus, pas la sortie principale)";
       return isInt(m.output) ? null : "set_track_output : output (0 = sortie principale, ou un bus)";

@@ -284,6 +284,8 @@ pub enum Command {
     SetTrackColor { node: u32, color: String },
     /// Sortie d'une piste ou d'un bus : `0` = sortie principale, ou un bus. Refusé si cela fait une boucle.
     SetTrackOutput { node: u32, output: u32 },
+    /// Rattache un bus à une parente (piste ou bus) ou le détache (`parent` absent ou nul) ; voir `Session::set_node_parent`.
+    SetTrackParent { node: u32, #[serde(default)] parent: Option<u32> },
     /// Place la piste `node` juste avant la piste `before` dans l'ordre d'affichage (à la fin si `before` est absent).
     MoveTrack { node: u32, before: Option<u32> },
     /// Ce qu'une piste enregistre : un canal d'entrée du pilote (`channels: [3]`), une paire (`[3, 4]`, stéréo) — numérotés à
@@ -581,6 +583,7 @@ impl Command {
             Command::RenameTrack { .. } => "rename_track",
             Command::SetTrackColor { .. } => "set_track_color",
             Command::SetTrackOutput { .. } => "set_track_output",
+            Command::SetTrackParent { .. } => "set_track_parent",
             Command::MoveTrack { .. } => "move_track",
             Command::SetTempo { .. } => "set_tempo",
             Command::SetMeter { .. } => "set_meter",

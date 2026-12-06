@@ -76,3 +76,23 @@ test("faux moteur : supprimer la parente supprime ses parallèles, une seule ann
   assert.deepEqual(names(project().nodes), full);
   assert.equal(project().nodes.find((n) => n.name === "P1a").parent, project().nodes.find((n) => n.name === "P1").id);
 });
+
+import { MockEngine as MockEngine2 } from "../js/mock-engine.js";
+import { validateCommand as checkCommand2 } from "../js/protocol.js";
+
+test("rattacher un bus à une piste le range sous elle ; détacher ; refus d'une piste", () => {
+  const e = new MockEngine2();
+  const ev = [];
+  e.on("project", (p) => ev.push(p));
+  e.send({ type: "add_track", kind: "bus", name: "Libre" });
+  const bus = e.project.nodes.at(-1);
+  const track = e.project.nodes.find((n) => n.kind === "track" || n.kind === "audio" || n.kind === "stereo") ?? e.project.nodes[1];
+  assert.equal(checkCommand2({ type: "set_track_parent", node: bus.id, parent: track.id }), null);
+  assert.notEqual(checkCommand2({ type: "set_track_parent", node: 0 }), null);
+  e.send({ type: "set_track_parent", node: bus.id, parent: track.id });
+  assert.equal(e.node(bus.id).parent, track.id);
+  const order = e.project.nodes.map((n) => n.id);
+  assert.equal(order[order.indexOf(track.id) + 1], bus.id, "rangé juste sous sa parente");
+  e.send({ type: "set_track_parent", node: bus.id });
+  assert.equal(e.node(bus.id).parent, undefined);
+});

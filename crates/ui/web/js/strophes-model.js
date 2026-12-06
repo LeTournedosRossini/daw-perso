@@ -113,3 +113,38 @@ export function layStrophe(strophe, sections, onsets, existing, verse = verseOfS
   }
   return { list: list.sort((a, b) => fcmp(a.at, b.at) || (a.verse ?? 1) - (b.verse ?? 1)), report };
 }
+
+/**
+ * Les syllabes « fantômes » d'un clip : le texte des strophes posé (pour l'affichage seulement, jamais enregistré) sur les notes des cartes de
+ * la structure qui n'ont encore aucune syllabe, dans la partie visible du clip. `onsets` : instants des notes du clip (absolus, triés),
+ * `existing` : les syllabes du projet. Rend la liste des syllabes à montrer en plus.
+ */
+export function ghostLyrics(strophes, structure, onsets, existing) {
+  const out = [];
+  if (!onsets.length) return out;
+  for (const st of strophes ?? []) {
+    if (!st.lines?.length) continue;
+    const free = sectionsFor(st, structure).filter((sec) => {
+      const end = fadd(sec.at, sec.dur);
+      return !existing.some((x) => fcmp(x.at, sec.at) >= 0 && fcmp(x.at, end) < 0) && onsets.some((o) => fcmp(o, sec.at) >= 0 && fcmp(o, end) < 0);
+    });
+    if (free.length) out.push(...layStrophe(st, free, onsets, []).list);
+  }
+  return out;
+}
+
+/**
+ * Un texte de paroles venu d'un fichier, au format à marqueurs de la fenêtre : s'il a déjà des marqueurs `[Nom]` il est gardé tel quel ;
+ * sinon chaque bloc séparé par une ligne vide devient « Couplet 1 », « Couplet 2 »… Fins de ligne Windows et BOM retirés.
+ */
+export function textFromFile(raw) {
+  const t = String(raw ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+  if (!t) return "";
+  if (/^\s*\[[^\]\n]+\]\s*$/m.test(t)) return t;
+  return t
+    .split(/\n\s*\n/)
+    .map((b) => b.split("\n").map((l) => l.trim()).filter(Boolean).join("\n"))
+    .filter(Boolean)
+    .map((b, i) => `[Couplet ${i + 1}]\n${b}`)
+    .join("\n\n");
+}

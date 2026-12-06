@@ -10,6 +10,7 @@ import { fadd, fsub, fcmp as fcmpAbs } from "../notes-model.js";
 import { scoreClipInput, scoreTiming, editToCommands, suggestStaff, defaultPresentation, playheadFraction, startInBarOf } from "../score-adapter.js";
 import { GRIDS, gridById, noteId } from "../notes-model.js";
 import { splitBlocks, blockData, sectionOf, orderBlocks, toClipIndices, toBlockIndices } from "../section-blocks.js";
+import { ghostLyrics } from "../strophes-model.js";
 import { applyLyricExtend, applyLyricTap, lyricsForClip, lyricsToText, parseLyricsText, noteOnsets, noteSpans, placeOnNotes, clearVerseRange, verseCount, notesFromFirstSelected } from "../lyrics-model.js";
 import { glyphSvg, nextCycle, durationLabel, DIRECT_DURATIONS, CYCLE_PAIR, CYCLE_DELAY_MS } from "../note-glyphs.js";
 import { TouchPinch } from "../touch-pinch.js";
@@ -753,6 +754,13 @@ export class ScoreWindow {
   }
 
   /** La piste des tonalités a changé : les clips se redessinent avec la bonne armure. */
+  /** Les paroles du projet plus, pour l'affichage seulement, le texte des strophes sur les cartes qui n'ont pas encore de syllabes. */
+  #withGhosts(d) {
+    const real = this.state.lyrics ?? [];
+    const ghosts = ghostLyrics(this.state.strophes, this.state.structure ?? [], noteOnsets(d), real);
+    return ghosts.length ? [...real, ...ghosts] : real;
+  }
+
   #onKeysChanged() {
     if (!this.isOpen() || !this.shown) return;
     for (const id of this.ids) this.#safeUpdate(id);
@@ -888,7 +896,7 @@ export class ScoreWindow {
     const it = this.items.get(b.clip);
     const c = this.#clip(b.clip);
     const sel = b.indexMap ? toBlockIndices(it.sel, b.indexMap) : it.sel;
-    const inp = scoreClipInput({ ...b.data, clip: b.mid, selection: sel }, { name: c?.clip.name ?? "", node: c?.node.id ?? null, lyrics: lyricsForClip(this.draft ?? this.state.lyrics ?? [], b.data), startInBar: startInBarOf(b.data.start, this.state.project?.meters), presentation: { ...defaultPresentation(), staff: it.staff ?? "treble", keyFifths: this.#fifthsOf(b.clip, it, b.data), keyChanges: this.#keyChangesOf(it, b.data), ...(this.lyrLine ? { lyricsLine: true } : {}) } });
+    const inp = scoreClipInput({ ...b.data, clip: b.mid, selection: sel }, { name: c?.clip.name ?? "", node: c?.node.id ?? null, lyrics: lyricsForClip(this.draft ?? this.#withGhosts(b.data), b.data), startInBar: startInBarOf(b.data.start, this.state.project?.meters), presentation: { ...defaultPresentation(), staff: it.staff ?? "treble", keyFifths: this.#fifthsOf(b.clip, it, b.data), keyChanges: this.#keyChangesOf(it, b.data), ...(this.lyrLine ? { lyricsLine: true } : {}) } });
     // Avec un seul clip affiché, son nom sous chaque titre de section n'apprend rien : on le cache (avec plusieurs pistes il dit laquelle c'est).
     const named = this.ids.length > 1 || !b.section ? inp : { ...inp, hideName: true };
     return b.section ? { ...named, section: b.section } : named;

@@ -85,3 +85,25 @@ test("les syllabes déjà posées du même couplet sur la carte sont remplacées
   const r = layStrophe({ name: "Couplet 1", lines: ["neuf"] }, sections, onsetsAt(0), existing);
   assert.deepEqual(r.list.map((s) => s.text), ["neuf", "garde", "loin"]);
 });
+
+import { ghostLyrics, textFromFile } from "../js/strophes-model.js";
+
+test("fichier de paroles : blocs sans marqueur → couplets, marqueurs gardés, BOM et fins de ligne Windows", () => {
+  assert.equal(textFromFile("﻿ma maman\r\nest belle\r\n\r\nla la la\r\n"), "[Couplet 1]\nma maman\nest belle\n\n[Couplet 2]\nla la la");
+  assert.equal(textFromFile("[Refrain]\nchante\n"), "[Refrain]\nchante");
+  assert.equal(textFromFile("  \n"), "");
+});
+
+test("syllabes fantômes : le texte d'une strophe sur les notes des cartes sans syllabes, rien là où il y en a déjà", () => {
+  const structure = [{ at: [0, 1], dur: [1, 1], name: "Couplet 1" }, { at: [1, 1], dur: [1, 1], name: "Refrain" }, { at: [2, 1], dur: [1, 1], name: "Refrain 2" }];
+  const strophes = [{ name: "Refrain", lines: ["la la"] }];
+  const onsets = [[1, 1], [5, 4], [2, 1], [9, 4]];
+  const g = ghostLyrics(strophes, structure, onsets, []);
+  assert.equal(g.length, 4, "deux syllabes sur chacune des deux cartes Refrain");
+  assert.deepEqual(g.map((x) => x.at), [[1, 1], [5, 4], [2, 1], [9, 4]]);
+  // Une syllabe réelle dans le premier refrain : seule la seconde carte reçoit le texte.
+  const g2 = ghostLyrics(strophes, structure, onsets, [{ at: [1, 1], text: "x", hyphen: false, verse: 1 }]);
+  assert.equal(g2.length, 2);
+  assert.deepEqual(g2.map((x) => x.at), [[2, 1], [9, 4]]);
+  assert.deepEqual(ghostLyrics(strophes, structure, [], []), []);
+});

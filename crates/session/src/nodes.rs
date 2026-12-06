@@ -560,6 +560,44 @@ impl Session {
         Ok(())
     }
 
+    /// **Rattache** un bus à une piste ou un bus (ou le détache avec `None`) : une seule action annulable. Le bus (et ses propres parallèles)
+    /// vient se ranger juste après la dernière piste de la famille de la parente. Refusé : un nœud qui n'est pas un bus, la sortie principale,
+    /// soi-même ou l'un de ses descendants comme parent. N'ajoute aucun envoi : le routage audio ne change pas.
+    pub fn set_node_parent(&mut self, node: NodeId, parent: Option<NodeId>) -> Result<(), SessionError> {
+        let i = self.node_index(node)?;
+        if !matches!(self.graph.nodes[i].kind, daw_engine::NodeKind::Bus) || self.graph.nodes[i].monitor {
+            return Err(SessionError::Routing("seul un bus ordinaire peut être rattaché (pas une piste, un retour ni la sortie principale)".into()));
+        }
+        let old = self.graph.nodes[i].parent;
+        if old == parent {
+            return Ok(());
+        }
+        if let Some(p) = parent {
+            self.node_index(p)?;
+            if p == NodeId::MASTER || p == node || self.family_block(node).contains(&p) {
+                return Err(SessionError::Routing("parent invalide (la sortie principale, le bus lui-même ou l'une de ses parallèles)".into()));
+            }
+        }
+        self.group("Rattacher une piste", |s| {
+            s.push("Rattacher une piste", Edit::SetParent { node, old, new: parent })?;
+            if let Some(p) = parent {
+                let block = s.family_block(node);
+                let last = s.family_block(p).into_iter().rfind(|n| !block.contains(n)).unwrap_or(p);
+                let mut new = s.order.clone();
+                new.retain(|o| !block.contains(o));
+                let at = new.iter().position(|&o| o == last).map_or(new.len(), |k| k + 1);
+                for (k, &b) in block.iter().enumerate() {
+                    new.insert(at + k, b);
+                }
+                if new != s.order {
+                    let old = s.order.clone();
+                    s.push("Rattacher une piste", Edit::SetOrder { old, new })?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Le nœud et toutes ses parallèles (de proche en proche), **dans l'ordre d'affichage**. Vide si le nœud n'existe pas.
     pub fn family_block(&self, node: NodeId) -> Vec<NodeId> {
         let is_below = |mut x: NodeId| {
