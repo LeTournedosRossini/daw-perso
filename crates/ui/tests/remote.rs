@@ -836,3 +836,27 @@ fn the_lyrics_view_gives_lines_of_words_with_their_chords_and_instrumental_block
     assert_eq!(verses[1]["verse"], 2);
     assert_eq!(verses[1]["items"][0]["words"][0]["t"], "deuxième");
 }
+
+#[test]
+fn without_syllables_the_lyrics_view_shows_the_strophe_text_under_each_matching_section() {
+    let mut rig = Rig::new();
+    rig.settle();
+    assert!(rig.song()["song"]["lyrics"].is_null());
+    let ev = rig.h.command_json(r#"{"type":"set_strophes","strophes":[{"name":"Intro","lines":["ma maman est là","et tout va bien"]},{"name":"Refrain","lines":["chante avec moi"]}]}"#);
+    assert!(!ev.iter().any(|e| matches!(e, Event::Error { .. })), "{ev:?}");
+    rig.settle();
+    let l = rig.song()["song"]["lyrics"].clone();
+    let items = l["verses"][0]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_eq!(items[0]["section"], "Intro");
+    assert!(items[1]["section"].is_null(), "le titre n'apparaît qu'une fois par section");
+    assert_eq!(items[2]["section"], "Refrain");
+    assert_eq!(items[0]["words"].as_array().unwrap().len(), 4);
+    assert_eq!(items[0]["bar"], 1);
+    assert_eq!(items[1]["bar"], 3, "deux phrases réparties sur les quatre mesures de l'intro");
+    assert_eq!(items[2]["bar"], 5);
+    // Dès que des syllabes sont posées, ce sont elles qui comptent.
+    rig.h.command_json(r#"{"type":"set_lyrics","syllables":[{"at":[0,1],"text":"la","hyphen":false,"verse":1}]}"#);
+    rig.settle();
+    assert_eq!(rig.song()["song"]["lyrics"]["verses"][0]["items"][0]["words"][0]["t"], "la");
+}

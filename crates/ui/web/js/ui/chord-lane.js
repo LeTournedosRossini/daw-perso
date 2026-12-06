@@ -12,6 +12,7 @@ import { fnum, fadd, fsub, fcmp } from "../notes-model.js";
 import { indicesInRect, toggled, copySelection, pasteSelection, duplicateAt, clampDelta, moveGroup, removeGroup } from "../lane-selection.js";
 import { KEY_CHOICES, choiceOf, keyEntry, keyName } from "../chord-model.js";
 import { StrophesWindow } from "./strophes-window.js";
+import { sectionsFor } from "../strophes-model.js";
 import { parseLyricsText, syllableLabel, placeSyllables, mergeSyllables, verseSyllables, verseCount, MAX_VERSE } from "../lyrics-model.js";
 import { parseChordText, chordLabel, keyLabel, scaleLabel, scaleLayers, snapWhole, newChordLength, resolveQuality, normalizePitch, pitchName, barLength } from "../chord-model.js";
 
@@ -367,6 +368,25 @@ export class ChordLane {
       if (!(this.state.lyrics ?? []).length) {
         g.fillStyle = c.muted;
         g.fillText("Paroles : double-clic pour saisir un texte (ma-man est la plus bel-le)", 6, top + h / 2);
+      }
+      // Texte des strophes sous les cartes de la structure qui n'ont pas encore de syllabes posées (en gris : ce n'est pas encore sur des notes).
+      const sylls = this.state.lyrics ?? [];
+      const hasSyl = (sec) => sylls.some((x) => fcmp(x.at, sec.at) >= 0 && fcmp(x.at, fadd(sec.at, sec.dur)) < 0);
+      for (const st of this.state.strophes ?? []) {
+        const text = st.lines.join(" · ");
+        if (!text) continue;
+        for (const sec of sectionsFor(st, this.state.structure ?? [])) {
+          if (hasSyl(sec)) continue;
+          const x0 = Math.max(this.#xf(sec.at), 0), x1 = Math.min(this.#xf(fadd(sec.at, sec.dur)), W);
+          if (x1 - x0 < 24) continue;
+          g.save();
+          g.beginPath();
+          g.rect(x0 + 2, top, x1 - x0 - 4, h);
+          g.clip();
+          g.fillStyle = c.muted;
+          g.fillText(text, x0 + 6, top + h / 2);
+          g.restore();
+        }
       }
       for (const b of this.#blocks("lyrics", top)) block(b, syllableLabel(b.item), "#5eead433", "lyric", "#5eead4");
     } else if (row.kind === "keys") {

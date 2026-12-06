@@ -155,7 +155,7 @@ impl Host {
         use daw_core_types::time::Frac;
         let syl = self.session.lyrics();
         if syl.is_empty() {
-            return None;
+            return self.strophe_text_state();
         }
         let track = self.session.chord_track();
         let structure = self.session.structure();
@@ -254,6 +254,64 @@ impl Host {
             out.push(serde_json::json!({ "verse": verse, "items": items }));
         }
         Some(serde_json::json!({ "verses": out }))
+    }
+
+    /// Sans syllabes posées, les tablettes montrent le **texte des strophes** (voir `session::strophes`) : une ligne par phrase, rangée sous la
+    /// section de la structure à laquelle la strophe correspond (même règle que la page : nom ou lien ; un nom sans numéro couvre toutes les
+    /// sections de ce nom). Les phrases d'une section sont réparties régulièrement sur ses mesures ; pas d'accord par mot. `None` sans texte.
+    fn strophe_text_state(&self) -> Option<serde_json::Value> {
+        use daw_core_types::time::Frac;
+        let strophes = self.session.strophes();
+        let structure = self.session.structure();
+        if strophes.iter().all(|s| s.lines.is_empty()) || structure.is_empty() {
+            return None;
+        }
+        let rate = self.session.sample_rate();
+        let (tm, mm) = (self.session.tempo_map(), self.session.meter_map());
+        let secs = |f: Frac| tm.to_samples(f, rate).map(|s| s as f64 / f64::from(rate)).unwrap_or(0.0);
+        let bar_of = |f: Frac| mm.locate(f).map_or(0, |(b, _)| b);
+        let strip = |s: &str| -> String {
+            s.trim()
+                .to_lowercase()
+                .chars()
+                .map(|c| match c {
+                    'à' | 'â' | 'ä' => 'a',
+                    'é' | 'è' | 'ê' | 'ë' => 'e',
+                    'î' | 'ï' => 'i',
+                    'ô' | 'ö' => 'o',
+                    'ù' | 'û' | 'ü' => 'u',
+                    'ç' => 'c',
+                    c => c,
+                })
+                .collect()
+        };
+        let base = |s: &str| strip(s).trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches(|c: char| c.is_whitespace() || c == '-' || c == '_').to_owned();
+        let numbered = |s: &str| s.trim_end().chars().last().is_some_and(|c| c.is_ascii_digit());
+        let covers = |st: &daw_session::strophes::Strophe, name: &str| -> bool {
+            let want = st.link.as_deref().unwrap_or(&st.name);
+            if st.link.as_deref() == Some("") {
+                return false;
+            }
+            if numbered(want) { strip(name) == strip(want) } else { base(name) == strip(want) }
+        };
+        let mut items: Vec<serde_json::Value> = Vec::new();
+        for sec in structure {
+            let Some(st) = strophes.iter().find(|st| !st.lines.is_empty() && covers(st, &sec.name)) else { continue };
+            let n = st.lines.len() as u32;
+            let (b0, b1) = (bar_of(sec.at), sec.at.checked_add(sec.dur).map_or(0, |e| bar_of(e)));
+            let bars = b1.saturating_sub(b0).max(1);
+            let (t0, t1) = (secs(sec.at), sec.at.checked_add(sec.dur).map_or(secs(sec.at), secs));
+            for (k, line) in st.lines.iter().enumerate() {
+                let k = k as u32;
+                let at = t0 + (t1 - t0) * f64::from(k) / f64::from(n);
+                let words: Vec<serde_json::Value> = line.split_whitespace().map(|w| serde_json::json!({ "t": w, "at": at, "c": serde_json::Value::Null })).collect();
+                items.push(serde_json::json!({ "k": "line", "bar": b0 + k * bars / n + 1, "at": at, "section": if k == 0 { Some(sec.name.clone()) } else { None }, "words": words }));
+            }
+        }
+        if items.is_empty() {
+            return None;
+        }
+        Some(serde_json::json!({ "verses": [{ "verse": 1, "items": items }] }))
     }
 
     /// Ce que les tablettes vont chercher à part de l'état, parce que c'est lourd et change rarement : la grille et les paroles.
