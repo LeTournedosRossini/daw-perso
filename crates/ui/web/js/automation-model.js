@@ -19,6 +19,7 @@ export const sameTarget = (a, b) => targetKey(a) === targetKey(b);
 export function rangeFor(target, param = null) {
   if (target.kind === "gain" || target.kind === "send") return { kind: "db", min: DB_MIN, max: DB_MAX, unity: 0 };
   if (target.kind === "pan") return { kind: "linear", min: -1, max: 1, unity: 0 };
+  if (target.kind === "mute") return { kind: "linear", min: 0, max: 1, unity: 0, mute: true };
   return { kind: "linear", min: param?.min ?? 0, max: param?.max ?? 1, unity: param?.default ?? null };
 }
 
@@ -70,8 +71,27 @@ export function removePoint(points, index) {
   return points.filter((_, i) => i !== index);
 }
 
-export function toggleCurve(points, index) {
-  return points.map((p, i) => (i === index ? { ...p, curve: p.curve === "step" ? "linear" : "step" } : p));
+/** Les formes d'un point vers le suivant, dans l'ordre où Maj + clic les parcourt. */
+export const CURVES = ["linear", "smooth", "slow", "fast", "step"];
+export const CURVE_LABELS = { linear: "Ligne", smooth: "Courbe en S", slow: "Départ lent", fast: "Départ rapide", step: "Palier" };
+
+/** Avancement de la valeur (0 à 1) selon la forme, pour `x` de 0 à 1 : les mêmes formules que le moteur. */
+export function curveShape(curve, x) {
+  switch (curve) {
+    case "smooth": return x * x * (3 - 2 * x);
+    case "slow": return x * x;
+    case "fast": return x * (2 - x);
+    default: return x;
+  }
+}
+
+/** Passe le point à la forme suivante (Maj + clic) ; `to` impose une forme. */
+export function toggleCurve(points, index, to = null) {
+  return points.map((p, i) => {
+    if (i !== index) return p;
+    const next = to ?? CURVES[(Math.max(0, CURVES.indexOf(p.curve)) + 1) % CURVES.length];
+    return { ...p, curve: next };
+  });
 }
 
 /** Valeur de la courbe à la position `whole` (rondes) : celle du premier point avant lui, du dernier après lui, interpolée entre. */
@@ -85,13 +105,14 @@ export function valueAtWhole(points, whole) {
   while (xs[i + 1] <= whole) i++;
   if (points[i].curve === "step") return points[i].value;
   const t = (whole - xs[i]) / (xs[i + 1] - xs[i]);
-  return points[i].value + (points[i + 1].value - points[i].value) * t;
+  return points[i].value + (points[i + 1].value - points[i].value) * curveShape(points[i].curve, t);
 }
 
 /** Libellé d'une cible pour les menus et les en-têtes. */
 export function targetLabel(node, project, t, paramName = null) {
   if (t.kind === "gain") return "Volume";
   if (t.kind === "pan") return "Panoramique";
+  if (t.kind === "mute") return "Muet";
   if (t.kind === "send") {
     const dest = project.nodes.find((n) => n.id === t.to);
     return `Envoi → ${dest?.kind === "master" ? "Sortie" : (dest?.name ?? t.to)}`;
@@ -103,6 +124,7 @@ export function targetLabel(node, project, t, paramName = null) {
 /** Texte d'une valeur de la courbe pour une cible. */
 export function valueText(range, v, paramText = null) {
   if (range.kind === "db") return v <= 0 ? "-∞ dB" : `${gainToDb(v) >= 0 ? "+" : ""}${gainToDb(v).toFixed(1)} dB`;
+  if (range.min === 0 && range.max === 1 && range.unity === 0 && paramText === null && range.mute) return v >= 0.5 ? "muet" : "entendu";
   if (range.min === -1 && range.max === 1) return v === 0 ? "C" : `${Math.round(Math.abs(v) * 100)} ${v < 0 ? "G" : "D"}`;
   return paramText ?? String(Math.round(v * 1000) / 1000);
 }
@@ -126,4 +148,32 @@ export function shownValues(node, whole) {
     },
     sendAuto: (to) => !!read(`send:${to}`),
   };
+}
+
+// ---- copier / coller des points d'une courbe ------------------------------------------------------------------------------------------
+
+/**
+ * Copie les points d'une courbe entre `from` et `to` (fractions de ronde ; `null` = tout) : positions relatives au premier point copié,
+ * valeurs gardées telles quelles et sous forme de fraction de la plage de la cible (`range`), pour pouvoir les coller sur une autre cible.
+ * Rend `null` s'il n'y a rien à copier.
+ */
+export function copyLanePoints(points, targetKind, range, from = null, to = null) {
+  const sel = points.filter((p) => (from === null || fcmp(p.pos, from) >= 0) && (to === null || fcmp(p.pos, to) <= 0));
+  if (!sel.length) return null;
+  const origin = sel[0].pos;
+  return { kind: targetKind, points: sel.map((p) => ({ dpos: fsub(p.pos, origin), value: p.value, frac: valueToFrac(range, p.value), curve: p.curve })) };
+}
+
+/**
+ * Colle des points copiés à `at` sur une courbe existante : ce qui est entre le premier et le dernier point collé est remplacé, le reste
+ * est conservé. Même sorte de cible : valeurs exactes ; sinon la valeur garde sa place dans la plage. Un point collé qui tombe sur le
+ * tick d'un point resté en dehors prend sa place.
+ */
+export function pastePoints(points, clip, at, targetKind, range) {
+  const same = clip.kind === targetKind;
+  const pasted = clip.points.map((p) => ({ pos: fadd(at, p.dpos), value: same ? p.value : fracToValue(range, p.frac), curve: p.curve }));
+  const lo = pasted[0].pos;
+  const hi = pasted[pasted.length - 1].pos;
+  const kept = points.filter((p) => fcmp(p.pos, lo) < 0 || fcmp(p.pos, hi) > 0);
+  return [...kept, ...pasted].sort((a, b) => fcmp(a.pos, b.pos));
 }

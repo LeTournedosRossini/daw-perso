@@ -71,6 +71,13 @@ impl Rat {
     fn frac(self) -> Option<Frac> {
         Some(Frac { n: u64::try_from(self.n).ok()?, d: u64::try_from(self.d).ok()? })
     }
+    /// Arrondi à 1/65 536 d'échantillon près : borne la taille des dénominateurs quand on additionne beaucoup de tronçons de tempos
+    /// différents (un accélérando), sans changer l'échantillon entier le plus proche (erreur ≤ 8·10⁻⁶ par tronçon, déterministe).
+    fn quantized(self) -> Option<Rat> {
+        const Q: u128 = 65_536;
+        let scaled = self.n.checked_mul(Q)?;
+        Rat::new((scaled + self.d / 2) / self.d, Q)
+    }
 }
 
 /// Fraction exacte de ronde, non négative, toujours réduite.
@@ -174,20 +181,92 @@ pub enum TempoError {
     NotFound,
 }
 
-/// Carte des tempos : un tempo par palier, le premier à la position 0.
+/// Pas d'un **accélérando / ralentendo** : le tempo y change par paliers de 1/16 de ronde (une double croche), au plus [`RAMP_MAX_STEPS`]
+/// paliers par tronçon. Les paliers sont des tempos rationnels exacts : toutes les conversions restent exactes et identiques partout.
+pub const RAMP_STEP: (u64, u64) = (1, 16);
+pub const RAMP_MAX_STEPS: u64 = 256;
+
+/// Le tempo `a` + (`b` − `a`) × `j`/`n`, rationnel exact (réduit) ; si le résultat ne tient pas dans un [`Tempo`], arrondi au millième de noire.
+fn tempo_lerp(a: Tempo, b: Tempo, j: u64, n: u64) -> Option<Tempo> {
+    let (j, n) = (j as u128, n as u128);
+    let num = a.num as u128 * b.den as u128 * (n - j) + b.num as u128 * a.den as u128 * j;
+    let den = a.den as u128 * b.den as u128 * n;
+    let g = gcd(num, den).max(1);
+    let (num, den) = (num / g, den / g);
+    match (u32::try_from(num), u32::try_from(den)) {
+        (Ok(n), Ok(d)) => Tempo::new(n, d),
+        _ => {
+            let milli = (num * 1000 + den / 2) / den;
+            Tempo::new(u32::try_from(milli).ok()?.max(1), 1000)
+        }
+    }
+}
+
+/// Carte des tempos : un tempo par palier, le premier à la position 0. Un palier peut être **progressif** (`ramp`) : le tempo glisse alors
+/// de celui du palier à celui du palier suivant, par petits paliers dérivés (voir [`RAMP_STEP`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TempoMap {
-    /// Triés par position strictement croissante ; `[0].0 == Frac::ZERO`.
+    /// Triés par position strictement croissante ; `[0].0 == Frac::ZERO`. Ce que l'utilisateur a posé.
     changes: Vec<(Frac, Tempo)>,
+    /// Positions (parmi `changes`) dont le palier glisse vers le suivant. Triées.
+    ramps: Vec<Frac>,
+    /// Les paliers **effectifs** : `changes` plus les paliers générés par les tronçons progressifs. Dérivé, refait à chaque modification.
+    eff: Vec<(Frac, Tempo)>,
 }
 
 impl TempoMap {
     pub fn new(initial: Tempo) -> TempoMap {
-        TempoMap { changes: vec![(Frac::ZERO, initial)] }
+        TempoMap { changes: vec![(Frac::ZERO, initial)], ramps: Vec::new(), eff: vec![(Frac::ZERO, initial)] }
     }
 
+    /// Ce que l'utilisateur a posé (les marqueurs de tempo) : sans les paliers générés par les tronçons progressifs.
     pub fn changes(&self) -> &[(Frac, Tempo)] {
         &self.changes
+    }
+
+    /// Les paliers effectifs, générés compris (c'est ce qui sert aux conversions).
+    pub fn effective(&self) -> &[(Frac, Tempo)] {
+        &self.eff
+    }
+
+    /// Le palier posé à `at` glisse-t-il vers le suivant ?
+    pub fn is_ramp(&self, at: Frac) -> bool {
+        self.ramps.contains(&at)
+    }
+
+    /// Rend progressif (ou non) le palier posé à `at`. `NotFound` : pas de palier à cette position, ou (pour l'activer) pas de palier après lui.
+    pub fn set_ramp(&mut self, at: Frac, on: bool) -> Result<(), TempoError> {
+        let i = self.changes.binary_search_by(|(p, _)| p.cmp(&at)).map_err(|_| TempoError::NotFound)?;
+        if on && i + 1 >= self.changes.len() {
+            return Err(TempoError::NotFound);
+        }
+        match (on, self.ramps.binary_search(&at)) {
+            (true, Err(k)) => self.ramps.insert(k, at),
+            (false, Ok(k)) => {
+                self.ramps.remove(k);
+            }
+            _ => {}
+        }
+        self.rebuild();
+        Ok(())
+    }
+
+    fn rebuild(&mut self) {
+        let mut eff: Vec<(Frac, Tempo)> = Vec::with_capacity(self.changes.len());
+        for (i, &(start, tempo)) in self.changes.iter().enumerate() {
+            eff.push((start, tempo));
+            let (Some(&(end, next)), true) = (self.changes.get(i + 1), self.ramps.contains(&start)) else { continue };
+            let Some(len) = end.checked_sub(start) else { continue };
+            // Nombre de paliers : un par pas de 1/16 de ronde, entre 2 et le maximum.
+            let n = (len.rat().div(Frac::new(RAMP_STEP.0, RAMP_STEP.1).expect("1/16").rat()).map_or(2, |q| (q.n / q.d) as u64)).clamp(2, RAMP_MAX_STEPS);
+            for j in 1..n {
+                let (Some(t), Some(at)) = (tempo_lerp(tempo, next, j, n), Frac::new(j, n).and_then(|x| x.rat().mul(len.rat())).and_then(|x| x.frac()).and_then(|x| start.checked_add(x))) else { break };
+                if at < end && eff.last().is_none_or(|l| l.0 < at) && eff.last().is_none_or(|l| l.1 != t) {
+                    eff.push((at, t));
+                }
+            }
+        }
+        self.eff = eff;
     }
 
     /// Pose un tempo à `at` (remplace celui qui s'y trouve déjà).
@@ -196,6 +275,7 @@ impl TempoMap {
             Ok(i) => self.changes[i].1 = tempo,
             Err(i) => self.changes.insert(i, (at, tempo)),
         }
+        self.rebuild();
     }
 
     pub fn remove_tempo(&mut self, at: Frac) -> Result<(), TempoError> {
@@ -204,22 +284,29 @@ impl TempoMap {
         }
         let i = self.changes.binary_search_by(|(p, _)| p.cmp(&at)).map_err(|_| TempoError::NotFound)?;
         self.changes.remove(i);
+        self.ramps.retain(|r| *r != at);
+        self.rebuild();
         Ok(())
     }
 
     pub fn tempo_at(&self, pos: Frac) -> Tempo {
-        let i = self.changes.partition_point(|(p, _)| *p <= pos);
-        self.changes[i - 1].1
+        let i = self.eff.partition_point(|(p, _)| *p <= pos);
+        self.eff[i - 1].1
+    }
+
+    /// Avec des tronçons progressifs on arrondit le cumul (voir `Rat::quantized`) ; sans, tout reste exact.
+    fn settle(&self, acc: Rat) -> Option<Rat> {
+        if self.eff.len() == self.changes.len() { Some(acc) } else { acc.quantized() }
     }
 
     /// Position musicale → échantillon (arrondi au plus proche). `None` si dépassement d'entier.
     pub fn to_samples(&self, pos: Frac, sample_rate: u32) -> Option<u64> {
         let mut acc = Rat::int(0);
-        for (i, (start, tempo)) in self.changes.iter().enumerate() {
+        for (i, (start, tempo)) in self.eff.iter().enumerate() {
             let spw = tempo.samples_per_whole(sample_rate)?;
-            let end = self.changes.get(i + 1).map(|c| c.0);
+            let end = self.eff.get(i + 1).map(|c| c.0);
             match end {
-                Some(e) if pos >= e => acc = acc.add(e.checked_sub(*start)?.rat().mul(spw)?)?,
+                Some(e) if pos >= e => acc = self.settle(acc.add(e.checked_sub(*start)?.rat().mul(spw)?)?)?,
                 _ => return u64::try_from(acc.add(pos.checked_sub(*start)?.rat().mul(spw)?)?.round()).ok(),
             }
         }
@@ -230,12 +317,12 @@ impl TempoMap {
     pub fn to_frac(&self, sample: u64, sample_rate: u32) -> Option<Frac> {
         let s = Rat::int(sample as u128);
         let mut acc = Rat::int(0);
-        for (i, (start, tempo)) in self.changes.iter().enumerate() {
+        for (i, (start, tempo)) in self.eff.iter().enumerate() {
             let spw = tempo.samples_per_whole(sample_rate)?;
-            if let Some(next) = self.changes.get(i + 1) {
+            if let Some(next) = self.eff.get(i + 1) {
                 let end = acc.add(next.0.checked_sub(*start)?.rat().mul(spw)?)?;
                 if s.cmp(end)? != Ordering::Less {
-                    acc = end;
+                    acc = self.settle(end)?;
                     continue;
                 }
             }
@@ -294,11 +381,68 @@ impl Meter {
 pub struct MeterMap {
     /// Triés par numéro de mesure strictement croissant ; `[0].0 == 0`.
     changes: Vec<(u32, Meter)>,
+    /// Mesures **raccourcies** : (numéro de mesure, longueur en rondes), triées. Une mesure raccourcie dure moins que son chiffrage ne le
+    /// dit (le chiffrage suivant commence au milieu de la mesure « normale » : c'est un changement de chiffrage en milieu de mesure).
+    short: Vec<(u32, Frac)>,
 }
 
 impl MeterMap {
     pub fn new(initial: Meter) -> MeterMap {
-        MeterMap { changes: vec![(0, initial)] }
+        MeterMap { changes: vec![(0, initial)], short: Vec::new() }
+    }
+
+    /// Les mesures raccourcies (numéro, longueur en rondes).
+    pub fn short_bars(&self) -> &[(u32, Frac)] {
+        &self.short
+    }
+
+    /// Longueur de la mesure `bar` : la longueur donnée si elle est raccourcie, sinon celle de son chiffrage.
+    pub fn bar_len_of(&self, bar: u32) -> Frac {
+        self.short.iter().find(|(b, _)| *b == bar).map_or_else(|| self.meter_at_bar(bar).bar_len(), |(_, l)| *l)
+    }
+
+    /// Raccourcit la mesure `bar` à `len` rondes (`None` : la remet à la longueur de son chiffrage). Refusé si `len` est nulle ou n'est pas
+    /// plus courte que la mesure normale.
+    pub fn set_short_bar(&mut self, bar: u32, len: Option<Frac>) -> bool {
+        match len {
+            None => {
+                self.short.retain(|(b, _)| *b != bar);
+                true
+            }
+            Some(l) => {
+                if l == Frac::ZERO || l >= self.meter_at_bar(bar).bar_len() {
+                    return false;
+                }
+                match self.short.binary_search_by(|(b, _)| b.cmp(&bar)) {
+                    Ok(i) => self.short[i].1 = l,
+                    Err(i) => self.short.insert(i, (bar, l)),
+                }
+                true
+            }
+        }
+    }
+
+    /// Les tronçons de mesures de même longueur, dans l'ordre : (première mesure, nombre de mesures, longueur d'une mesure). Le dernier est
+    /// ouvert (nombre `u32::MAX`). Une mesure raccourcie forme un tronçon d'une mesure.
+    fn runs(&self) -> Vec<(u32, u32, Frac)> {
+        let mut out = Vec::new();
+        for (i, (b, m)) in self.changes.iter().enumerate() {
+            let end = self.changes.get(i + 1).map_or(u32::MAX, |c| c.0);
+            let mut cur = *b;
+            for (sb, sl) in self.short.iter().filter(|(sb, _)| *sb >= *b && *sb < end) {
+                if *sb > cur {
+                    out.push((cur, *sb - cur, m.bar_len()));
+                }
+                out.push((*sb, 1, *sl));
+                cur = *sb + 1;
+            }
+            if end == u32::MAX {
+                out.push((cur, u32::MAX, m.bar_len()));
+            } else if end > cur {
+                out.push((cur, end - cur, m.bar_len()));
+            }
+        }
+        out
     }
 
     pub fn changes(&self) -> &[(u32, Meter)] {
@@ -332,12 +476,13 @@ impl MeterMap {
     /// Position du début de la mesure `bar`.
     pub fn bar_start(&self, bar: u32) -> Option<Frac> {
         let mut pos = Frac::ZERO;
-        for (i, (b, m)) in self.changes.iter().enumerate() {
-            let next = self.changes.get(i + 1).map_or(bar, |c| c.0.min(bar));
-            if next > *b {
-                pos = pos.checked_add(m.bar_len().checked_mul_int((next - *b) as u64)?)?;
+        for (first, count, len) in self.runs() {
+            if bar <= first {
+                break;
             }
-            if next == bar {
+            let n = (bar - first).min(count);
+            pos = pos.checked_add(len.checked_mul_int(n as u64)?)?;
+            if bar - first <= count {
                 break;
             }
         }
@@ -347,20 +492,19 @@ impl MeterMap {
     /// (numéro de mesure, position dans la mesure) d'une position absolue.
     pub fn locate(&self, pos: Frac) -> Option<(u32, Frac)> {
         let mut start = Frac::ZERO;
-        for (i, (b, m)) in self.changes.iter().enumerate() {
-            let len = m.bar_len();
-            if let Some(next) = self.changes.get(i + 1) {
-                let end = start.checked_add(len.checked_mul_int((next.0 - *b) as u64)?)?;
+        for (first, count, len) in self.runs() {
+            if count != u32::MAX {
+                let end = start.checked_add(len.checked_mul_int(count as u64)?)?;
                 if pos >= end {
                     start = end;
                     continue;
                 }
             }
-            // La mesure est dans ce palier : combien de mesures entières depuis `start` ?
+            // La mesure est dans ce tronçon : combien de mesures entières depuis `start` ?
             let rel = pos.checked_sub(start)?;
             let q = rel.rat().div(len.rat())?;
             let k = u64::try_from(q.n / q.d).ok()?; // mesures entières écoulées
-            let bar = *b + u32::try_from(k).ok()?;
+            let bar = first + u32::try_from(k).ok()?;
             let within = rel.checked_sub(len.checked_mul_int(k)?)?;
             return Some((bar, within));
         }
@@ -509,5 +653,82 @@ mod tests {
         assert!(Meter::new(4, 3).is_none() && Meter::new(0, 4).is_none());
         assert_eq!(Meter::new(6, 8).unwrap().bar_len(), f(3, 4));
         assert_eq!(Meter::new(6, 8).unwrap().beat_len(), f(1, 8));
+    }
+
+    #[test]
+    fn a_ramp_glides_from_one_tempo_to_the_next_with_exact_steps() {
+        let mut m = TempoMap::new(bpm(120));
+        m.set_tempo(f(2, 1), bpm(60)); // deux rondes plus loin : 60 bpm
+        let plain = m.to_samples(f(3, 1), SR).unwrap();
+        let flat2 = m.to_samples(f(2, 1), SR).unwrap();
+        assert_eq!(m.set_ramp(f(1, 1), true), Err(TempoError::NotFound), "pas de palier à cette position");
+        assert_eq!(m.set_ramp(f(2, 1), true), Err(TempoError::NotFound), "pas de palier après le dernier");
+        m.set_ramp(Frac::ZERO, true).unwrap();
+        assert!(m.is_ramp(Frac::ZERO));
+        // Les marqueurs posés par l'utilisateur ne changent pas ; les paliers générés s'y ajoutent.
+        assert_eq!(m.changes().len(), 2);
+        assert!(m.effective().len() > 20, "{}", m.effective().len());
+        // Le tempo décroît de 120 à 60 sans jamais remonter, et arrive exactement à 60 au marqueur suivant.
+        let mut prev = f64::MAX;
+        for (_, t) in m.effective() {
+            assert!(t.as_f64() <= prev + 1e-9);
+            prev = t.as_f64();
+        }
+        assert_eq!(m.effective()[0].1, bpm(120));
+        assert_eq!(m.tempo_at(f(2, 1)), bpm(60));
+        assert!(m.tempo_at(f(1, 1)).as_f64() > 80.0 && m.tempo_at(f(1, 1)).as_f64() < 100.0, "à mi-chemin ≈ 90 bpm");
+        // Ralentir allonge : la 2e ronde finit plus tard qu'avec un palier net à 120 et plus tôt qu'à 60.
+        let ramped = m.to_samples(f(2, 1), SR).unwrap();
+        assert!(ramped > 2 * 96_000 && ramped < 2 * 192_000, "{ramped}");
+        // Après le marqueur à 60 bpm, tout reste décalé de la même quantité qu'avant (palier constant).
+        assert_eq!(m.to_samples(f(3, 1), SR).unwrap() - ramped, plain - flat2);
+        // Aller-retour exact à travers la rampe (échantillon → temps musical → échantillon).
+        for s in [0u64, 1, 777, 50_000, 123_456, 200_000, ramped, ramped + 5] {
+            let back = m.to_frac(s, SR).and_then(|p| m.to_samples(p, SR)).unwrap();
+            assert!(back.abs_diff(s) <= 1, "{s} → {back}");
+        }
+        // Retirer le palier progressif ou le tempo suivant remet un tempo constant.
+        m.set_ramp(Frac::ZERO, false).unwrap();
+        assert_eq!(m.effective().len(), 2);
+        assert_eq!(m.to_samples(f(3, 1), SR).unwrap(), plain);
+    }
+
+    #[test]
+    fn removing_the_next_tempo_drops_the_ramp_and_changes_are_not_polluted() {
+        let mut m = TempoMap::new(bpm(100));
+        m.set_tempo(f(1, 1), bpm(140));
+        m.set_ramp(Frac::ZERO, true).unwrap();
+        assert!(m.effective().len() > m.changes().len());
+        m.remove_tempo(f(1, 1)).unwrap();
+        assert_eq!(m.effective(), m.changes());
+        assert_eq!(m.tempo_at(f(5, 1)), bpm(100));
+    }
+
+    #[test]
+    fn a_shortened_bar_makes_the_next_meter_start_in_the_middle_of_a_normal_bar() {
+        let mut m = MeterMap::new(Meter::new(4, 4).unwrap());
+        // Mesure 2 (la troisième) raccourcie à 2 temps, puis 3/4 à partir de la mesure 3.
+        assert!(m.set_short_bar(2, Some(f(1, 2))));
+        m.set_meter(3, Meter::new(3, 4).unwrap());
+        assert_eq!(m.bar_start(0), Some(Frac::ZERO));
+        assert_eq!(m.bar_start(2), Some(f(2, 1)));
+        assert_eq!(m.bar_start(3), Some(f(5, 2)), "la mesure raccourcie dure une demi-ronde");
+        assert_eq!(m.bar_start(4), Some(f(13, 4)), "puis une mesure de 3/4");
+        assert_eq!(m.bar_len_of(2), f(1, 2));
+        assert_eq!(m.locate(f(9, 4)), Some((2, f(1, 4))));
+        assert_eq!(m.locate(f(13, 5)), Some((3, f(1, 10))));
+        assert_eq!(m.locate(f(13, 4)), Some((4, Frac::ZERO)));
+        // Aller-retour mesure ↔ position sur plusieurs mesures.
+        for bar in 0..12u32 {
+            let start = m.bar_start(bar).unwrap();
+            assert_eq!(m.locate(start), Some((bar, Frac::ZERO)), "mesure {bar}");
+        }
+        // Refus : plus longue que la mesure normale, nulle ; on peut la remettre normale.
+        assert!(!m.set_short_bar(1, Some(f(1, 1))));
+        assert!(!m.set_short_bar(1, Some(Frac::ZERO)));
+        assert!(m.set_short_bar(2, None));
+        assert_eq!(m.bar_start(3), Some(f(3, 1)));
+        // Sans mesure raccourcie rien n'a changé pour les autres cartes.
+        assert_eq!(MeterMap::new(Meter::new(7, 8).unwrap()).bar_start(2), Some(f(7, 4)));
     }
 }

@@ -3,6 +3,7 @@
 // stricte que le vrai moteur.
 
 import { CATEGORIES } from "./section-model.js";
+import { expandTempoRamps } from "./time.js";
 import { EngineClient } from "./engine-client.js";
 import { validateCommand } from "./protocol.js";
 import { mergeGeneral, parseSettings, stringifySettings } from "./align-model.js";
@@ -721,6 +722,18 @@ export class MockEngine extends EngineClient {
         this.#emitProject();
         break;
       }
+      case "set_tempo_ramp": {
+        const same = (t) => t.pos[0] * msg.pos[1] === msg.pos[0] * t.pos[1];
+        const i = this.project.tempo_map.findIndex(same);
+        if (i < 0 || (msg.on && i + 1 >= this.project.tempo_map.length)) {
+          this.emit("error", { command: "set_tempo_ramp", message: i < 0 ? "aucun changement de tempo à cette position" : "pas de changement de tempo après celui-ci" });
+          return false;
+        }
+        this.project.tempo_map[i].ramp = !!msg.on;
+        this.#markDirty();
+        this.#emitProject();
+        break;
+      }
       case "remove_tempo": {
         const same = (t) => t.pos[0] === msg.pos[0] && t.pos[1] === msg.pos[1];
         if (msg.pos[0] === 0 || !this.project.tempo_map.some(same)) {
@@ -734,6 +747,7 @@ export class MockEngine extends EngineClient {
       }
       case "remove_meter": {
         const bar = msg.at_bar - 1;
+        if (this.project.short_bars) this.project.short_bars = this.project.short_bars.filter((x) => x.bar !== bar - 1);
         if (!this.project.meters.some((x) => x.bar === bar)) {
           this.emit("error", { command: "remove_meter", message: "aucun changement de chiffrage à cette mesure" });
           return false;
@@ -744,7 +758,21 @@ export class MockEngine extends EngineClient {
         break;
       }
       case "set_meter": {
-        const bar = msg.at_bar - 1;
+        let bar = msg.at_bar - 1;
+        const beat = msg.at_beat ?? 1;
+        if (beat >= 2) {
+          // Milieu de mesure : la mesure est raccourcie à `beat − 1` temps, le nouveau chiffrage commence à la suivante.
+          const cur = [...this.project.meters].sort((a, b) => a.bar - b.bar).filter((x) => x.bar <= bar).at(-1);
+          if (beat > cur.num) {
+            this.emit("error", { command: "set_meter", message: `la mesure n'a que ${cur.num} temps` });
+            return false;
+          }
+          const g = (a, b) => (b ? g(b, a % b) : a);
+          const n = beat - 1;
+          const k = g(n, cur.den) || 1;
+          this.project.short_bars = [...(this.project.short_bars ?? []).filter((x) => x.bar !== bar), { bar, len: [n / k, cur.den / k] }];
+          bar += 1;
+        }
         const list = this.project.meters.filter((x) => x.bar !== bar);
         list.push({ bar, num: msg.num, den: msg.den });
         list.sort((a, b) => a.bar - b.bar);
@@ -2389,6 +2417,7 @@ export class MockEngine extends EngineClient {
     this.emit("project", {
       ...rest,
       midi_devices: rest.midi_devices ?? ["Clavier MIDI (aperçu)", "Pad MIDI (aperçu)"],
+      tempo_steps: expandTempoRamps(rest.tempo_map),
       groups: (rest.groups ?? []).map((g) => ({ ...structuredClone(g), offsets: [...(this.groupOffsets ?? new Map())].filter(([k, db]) => k.startsWith(`${g.id}:`) && db !== 0).map(([k, db]) => ({ to: k.split(":")[1] === "-" ? null : Number(k.split(":")[1]), db })) })),
       auto_crossfade: this.autoCrossfade,
       listen: this.listenNode ?? null,

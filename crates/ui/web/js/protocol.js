@@ -347,17 +347,18 @@ export function validateCommand(m) {
       return Number.isInteger(m.at_bar) && m.at_bar >= 1 ? null : "set_tempo : at_bar ≥ 1 (1 = le début du projet)";
     case "set_meter":
       if (!(Number.isInteger(m.num) && m.num >= 1 && m.num <= 32 && [1, 2, 4, 8, 16, 32].includes(m.den))) return "set_meter : num de 1 à 32, den parmi 1, 2, 4, 8, 16, 32";
+      if (m.at_beat !== undefined && !(Number.isInteger(m.at_beat) && m.at_beat >= 1 && m.at_beat <= 64)) return "set_meter : at_beat de 1 à 64";
       return Number.isInteger(m.at_bar) && m.at_bar >= 1 ? null : "set_meter : at_bar ≥ 1 (1 = le début du projet)";
     case "set_lane": {
       const t = m.target;
-      if (!t || !["gain", "pan", "send", "insert"].includes(t.kind)) return "set_lane : target { kind: gain | pan | send | insert }";
+      if (!t || !["gain", "pan", "mute", "send", "insert"].includes(t.kind)) return "set_lane : target { kind: gain | pan | mute | send | insert }";
       if (!Number.isInteger(m.node) || !Array.isArray(m.points)) return "set_lane : node et points";
       if (m.mode !== undefined && !["read", "trim", "off"].includes(m.mode)) return "set_lane : mode read, trim ou off";
-      const [lo, hi] = t.kind === "pan" ? [-1, 1] : t.kind === "insert" ? [-Infinity, Infinity] : [0, 4];
+      const [lo, hi] = t.kind === "pan" ? [-1, 1] : t.kind === "mute" ? [0, 1] : t.kind === "insert" ? [-Infinity, Infinity] : [0, 4];
       let last = -1;
       for (const p of m.points) {
         const pos = Array.isArray(p.pos) && Number.isInteger(p.pos[0]) && Number.isInteger(p.pos[1]) && p.pos[1] > 0 ? p.pos[0] / p.pos[1] : NaN;
-        if (!(pos > last) || !Number.isFinite(p.value) || p.value < lo || p.value > hi || !["linear", "step"].includes(p.curve)) return "set_lane : points à positions strictement croissantes, valeurs dans la plage de la cible, courbe linear ou step";
+        if (!(pos > last) || !Number.isFinite(p.value) || p.value < lo || p.value > hi || !["linear", "step", "smooth", "slow", "fast"].includes(p.curve)) return "set_lane : points à positions strictement croissantes, valeurs dans la plage de la cible, courbe linear, step, smooth, slow ou fast";
         last = pos;
       }
       return null;
@@ -398,10 +399,10 @@ export function validateCommand(m) {
       if (m.to !== undefined && !(Number.isInteger(m.to) && m.to >= 0)) return "set_group : to";
       return null;
     case "set_write_mode":
-      if (!Number.isInteger(m.node) || !m.target || !["gain", "pan", "send", "insert"].includes(m.target.kind)) return "set_write_mode : node et target";
+      if (!Number.isInteger(m.node) || !m.target || !["gain", "pan", "mute", "send", "insert"].includes(m.target.kind)) return "set_write_mode : node et target";
       return ["none", "touch", "latch", "write"].includes(m.mode) ? null : "set_write_mode : none, touch, latch ou write";
     case "gesture":
-      return Number.isInteger(m.node) && m.target && ["gain", "pan", "send", "insert"].includes(m.target.kind) && typeof m.active === "boolean" ? null : "gesture : node, target, active";
+      return Number.isInteger(m.node) && m.target && ["gain", "pan", "mute", "send", "insert"].includes(m.target.kind) && typeof m.active === "boolean" ? null : "gesture : node, target, active";
     case "get_plugin_param_text":
       return Number.isInteger(m.insert) && Number.isInteger(m.param) && Number.isFinite(m.value) ? null : "get_plugin_param_text : insert, param, value";
     case "get_notes":
@@ -425,6 +426,8 @@ export function validateCommand(m) {
       return Number.isInteger(m.node) && Number.isInteger(m.key) && m.key >= 0 && m.key < 128 && m.velocity > 0 && m.velocity <= 1 && typeof m.on === "boolean" ? null : "preview_note : node, key (< 128), velocity (]0, 1]), on";
     case "discard_autosave":
       return typeof m.path === "string" && m.path.trim() ? null : "discard_autosave : path vide";
+    case "set_tempo_ramp":
+      return Array.isArray(m.pos) && m.pos.length === 2 && Number.isInteger(m.pos[0]) && Number.isInteger(m.pos[1]) && m.pos[1] > 0 && typeof m.on === "boolean" ? null : "set_tempo_ramp : pos = [n, d] et on (booléen)";
     case "remove_tempo":
       return Array.isArray(m.pos) && m.pos.length === 2 && Number.isInteger(m.pos[0]) && Number.isInteger(m.pos[1]) && m.pos[1] > 0 ? null : "remove_tempo : pos = [n, d]";
     case "remove_meter":

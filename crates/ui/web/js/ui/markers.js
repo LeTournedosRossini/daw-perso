@@ -140,7 +140,22 @@ export class Markers {
       o.selected = d === curMeter.den;
       den.append(o);
     }
+    // Changement en milieu de mesure : « au temps » ≥ 2 raccourcit la mesure choisie, le nouveau chiffrage commence à la suivante.
+    const beat = number(1, { min: 1, max: 64 });
+    beat.disabled = !!marker;
+    const beatRow = field("Au temps (1 = début de mesure)", beat);
+    beatRow.title = "Pour changer de chiffrage au milieu d'une mesure : la mesure est raccourcie à ses temps d'avant et le nouveau chiffrage commence à la mesure suivante";
     m.append(h, field("Mesure", bar), field("Noires par minute", bpm), field("Temps par mesure", num), field("Valeur du temps", den));
+    if (!marker) m.append(beatRow);
+    // Tempo progressif : seulement pour un tempo déjà posé (un palier suivant doit exister pour que le tempo glisse jusqu'à lui).
+    const hasNext = !!marker?.tempo && (project.tempo_map ?? []).some((t) => t.pos[0] * marker.tempo.pos[1] > marker.tempo.pos[0] * t.pos[1]);
+    const ramp = document.createElement("input");
+    ramp.type = "checkbox";
+    ramp.checked = !!marker?.tempo?.ramp;
+    ramp.disabled = !hasNext;
+    const rampRow = field("Glisse vers le tempo suivant", ramp);
+    rampRow.title = hasNext ? "Accélérando ou ralentendo : le tempo change progressivement jusqu'au marqueur de tempo suivant" : "Il faut un autre changement de tempo plus loin pour que le tempo puisse glisser jusqu'à lui";
+    if (marker?.tempo) m.append(rampRow);
 
     const apply = () => {
       const at = Number(bar.value);
@@ -151,8 +166,9 @@ export class Markers {
       const hasMeter = !!marker?.meter;
       closeMenu();
       if (Number(bpm.value) !== (hasTempo ? marker.tempo.bpm : Math.round(t * 100) / 100)) client.send({ type: "set_tempo", bpm: Number(bpm.value), at_bar: at });
+      if (hasTempo && ramp.checked !== !!marker.tempo.ramp && !ramp.disabled) client.send({ type: "set_tempo_ramp", pos: marker.tempo.pos, on: ramp.checked });
       if (Number(num.value) !== (hasMeter ? marker.meter.num : mt.num) || Number(den.value) !== (hasMeter ? marker.meter.den : mt.den)) {
-        client.send({ type: "set_meter", num: Number(num.value), den: Number(den.value), at_bar: at });
+        client.send({ type: "set_meter", num: Number(num.value), den: Number(den.value), at_bar: at, ...(!marker && Number(beat.value) >= 2 ? { at_beat: Number(beat.value) } : {}) });
       }
     };
     const ok = document.createElement("button");

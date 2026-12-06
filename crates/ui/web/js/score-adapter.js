@@ -71,7 +71,7 @@ export function scoreClipInput(detail, { name = "", node = null, presentation = 
 /** Carte des tempos et chiffrages du projet → ce que `setTiming` reçoit. */
 // Le DAW numérote les mesures à partir de 0 (première mesure = 0) ; le module de Scorsaire à partir de 1 : un chiffrage posé à la mesure 5
 // (index 4) doit lui arriver avec `bar: 5`. (Sans ce décalage tout changement de chiffrage tombait une mesure trop tôt.)
-export const scoreTiming = (project) => ({ tempoMap: project?.tempo_map ?? [], meters: (project?.meters ?? []).map((m) => ({ ...m, bar: m.bar + 1 })) });
+export const scoreTiming = (project) => ({ tempoMap: project?.tempo_steps?.length ? project.tempo_steps : project?.tempo_map ?? [], meters: (project?.meters ?? []).map((m) => ({ ...m, bar: m.bar + 1 })) });
 
 const fracOk = (f) => Array.isArray(f) && f.length === 2 && Number.isInteger(f[0]) && Number.isInteger(f[1]) && f[1] > 0;
 const clampKey = (k) => Math.min(127, Math.max(0, Math.round(k)));

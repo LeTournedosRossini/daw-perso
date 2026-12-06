@@ -37,8 +37,12 @@ test("édition de points : insérer, déplacer entre les voisins, supprimer, pal
   assert.deepEqual(movePoint(ins.points, 0, [0, 1], 0.7).points[0].pos, [0, 1]);
   assert.deepEqual(movePoint(ins.points, 2, [1, 2], 0.7).points[2].pos, [1921, 3840], "ne peut pas atteindre le voisin");
   assert.equal(removePoint(ins.points, 1).length, 2);
-  assert.equal(toggleCurve(pts, 0)[0].curve, "step");
-  assert.equal(toggleCurve(toggleCurve(pts, 0), 0)[0].curve, "linear");
+  assert.equal(toggleCurve(pts, 0)[0].curve, "smooth");
+  let q = pts;
+  const seen = [];
+  for (let k = 0; k < 5; k++) { q = toggleCurve(q, 0); seen.push(q[0].curve); }
+  assert.deepEqual(seen, ["smooth", "slow", "fast", "step", "linear"], "cinq formes, puis retour à la ligne");
+  assert.equal(toggleCurve(pts, 0, "step")[0].curve, "step");
 });
 
 test("valeur de la courbe : avant, entre (linéaire et palier), après", () => {
@@ -79,4 +83,62 @@ test("valeurs affichées : en lecture la courbe commande (le fader suit), en tri
   const off = shownValues({ gain: 0.9, pan: 0, automation: [lane("gain", "off", 0, 1)] }, 0.5);
   assert.equal(off.gain, 0.9);
   assert.equal(shownValues({ gain: 0.4, pan: 0 }, 1).gain, 0.4, "sans automation");
+});
+
+import { curveShape } from "../js/automation-model.js";
+
+test("formes de courbe : mêmes formules que le moteur, 0 → 0 et 1 → 1, croissantes", () => {
+  for (const c of ["linear", "smooth", "slow", "fast"]) {
+    assert.equal(curveShape(c, 0), 0);
+    assert.equal(curveShape(c, 1), 1);
+    let prev = -1;
+    for (let k = 0; k <= 20; k++) { const v = curveShape(c, k / 20); assert.ok(v >= prev, c); prev = v; }
+  }
+  assert.equal(curveShape("smooth", 0.5), 0.5);
+  assert.equal(curveShape("slow", 0.5), 0.25);
+  assert.equal(curveShape("fast", 0.5), 0.75);
+  // La valeur lue suit la forme du point de départ.
+  const pts = [P(0, 1, 0, "slow"), P(1, 1, 1)];
+  assert.equal(valueAtWhole(pts, 0.5), 0.25);
+});
+
+test("le muet automatisé : plage 0 à 1, texte « muet » ou « entendu »", () => {
+  const r = rangeFor({ kind: "mute" });
+  assert.equal(valueText(r, 1), "muet");
+  assert.equal(valueText(r, 0), "entendu");
+  assert.equal(targetLabel({ inserts: [] }, { nodes: [] }, { kind: "mute" }), "Muet");
+});
+
+import { copyLanePoints, pastePoints } from "../js/automation-model.js";
+
+test("copier des points : positions relatives, borne par une plage, rien à copier = null", () => {
+  const r = rangeFor({ kind: "pan" });
+  const pts = [P(0, 1, -1), P(1, 1, 0), P(2, 1, 1, "step"), P(3, 1, 0)];
+  const c = copyLanePoints(pts, "pan", r, [1, 1], [2, 1]);
+  assert.deepEqual(c.points.map((p) => p.dpos), [[0, 1], [1, 1]]);
+  assert.equal(c.points[1].curve, "step");
+  assert.equal(copyLanePoints(pts, "pan", r, [10, 1], [12, 1]), null);
+  assert.equal(copyLanePoints(pts, "pan", r).points.length, 4);
+});
+
+test("coller des points : remplace ce qui est entre le premier et le dernier point collé, garde le reste", () => {
+  const r = rangeFor({ kind: "pan" });
+  const clip = copyLanePoints([P(0, 1, -1), P(1, 1, 1)], "pan", r);
+  const target = [P(0, 1, 0.5), P(5, 1, 0.1), P(6, 1, 0.2), P(9, 1, 0.9)];
+  const out = pastePoints(target, clip, [5, 1], "pan", r);
+  assert.deepEqual(out.map((p) => [p.pos[0], p.value]), [[0, 0.5], [5, -1], [6, 1], [9, 0.9]]);
+  // Même position qu'un point existant : remplacé, jamais en double.
+  assert.equal(new Set(out.map((p) => p.pos.join("/"))).size, out.length);
+});
+
+test("coller sur une autre sorte de cible : la valeur garde sa place dans la plage", () => {
+  const pan = rangeFor({ kind: "pan" });
+  const clip = copyLanePoints([P(0, 1, -1), P(1, 1, 1)], "pan", pan);
+  const mute = rangeFor({ kind: "mute" });
+  const out = pastePoints([], clip, [0, 1], "mute", mute);
+  assert.deepEqual(out.map((p) => p.value), [0, 1]);
+  const db = rangeFor({ kind: "gain" });
+  const g = pastePoints([], clip, [0, 1], "gain", db);
+  assert.equal(g[0].value, 0, "le bas de la plage en dB = -60 dB = 0 linéaire");
+  assert.ok(Math.abs(g[1].value - 2.0) < 0.01, "le haut de la plage = +6 dB");
 });

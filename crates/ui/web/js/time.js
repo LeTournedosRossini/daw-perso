@@ -56,7 +56,11 @@ export class TempoMap {
 
 /** Carte des chiffrages (changements en début de mesure). */
 export class MeterMap {
-  constructor(changes) {
+  /**
+   * `changes` : changements de chiffrage (`bar` à partir de 0, `num`, `den`) ; `shortBars` : mesures raccourcies (`bar`, `len` = fraction
+   * de ronde `[n, d]`) — un changement de chiffrage en milieu de mesure raccourcit la mesure d'avant.
+   */
+  constructor(changes, shortBars = []) {
     const sorted = [...changes].sort((a, b) => a.bar - b.bar);
     this.segments = [];
     let start = 0;
@@ -67,6 +71,25 @@ export class MeterMap {
       }
       this.segments.push({ bar: sorted[i].bar, start, num: sorted[i].num, den: sorted[i].den });
     }
+    this.shortBars = [...(shortBars ?? [])].sort((a, b) => a.bar - b.bar).map((x) => ({ bar: x.bar, len: x.len[0] / x.len[1] }));
+    // Tronçons de mesures de même longueur : { bar, start, len, count } (le dernier est ouvert).
+    this.runs = [];
+    let at = 0;
+    const push = (bar, len, count) => {
+      this.runs.push({ bar, start: at, len, count });
+      if (Number.isFinite(count)) at += len * count;
+    };
+    this.segments.forEach((seg, i) => {
+      const end = i + 1 < this.segments.length ? this.segments[i + 1].bar : Infinity;
+      const len = seg.num / seg.den;
+      let cur = seg.bar;
+      for (const sb of this.shortBars.filter((x) => x.bar >= seg.bar && x.bar < end)) {
+        if (sb.bar > cur) push(cur, len, sb.bar - cur);
+        push(sb.bar, sb.len, 1);
+        cur = sb.bar + 1;
+      }
+      push(cur, len, Number.isFinite(end) ? end - cur : Infinity);
+    });
   }
 
   #seg(bar) {
@@ -80,20 +103,30 @@ export class MeterMap {
     return { num: s.num, den: s.den };
   }
 
+  #run(bar) {
+    let i = this.runs.length - 1;
+    while (i > 0 && this.runs[i].bar > bar) i--;
+    return this.runs[i];
+  }
+
   /** Position (en rondes) du début de la mesure `bar` (0 = première). */
   barStart(bar) {
-    const s = this.#seg(bar);
-    return s.start + (bar - s.bar) * (s.num / s.den);
+    const r = this.#run(bar);
+    return r.start + (bar - r.bar) * r.len;
+  }
+
+  /** Longueur (en rondes) de la mesure `bar`, raccourcie ou non. */
+  barLength(bar) {
+    return this.#run(bar).len;
   }
 
   /** Mesure qui contient la position `whole`, et position dans la mesure (en rondes). */
   locate(whole) {
-    let i = this.segments.length - 1;
-    while (i > 0 && this.segments[i].start > whole) i--;
-    const s = this.segments[i];
-    const len = s.num / s.den;
-    const k = Math.floor((whole - s.start) / len + 1e-12);
-    return { bar: s.bar + k, within: whole - (s.start + k * len) };
+    let i = this.runs.length - 1;
+    while (i > 0 && this.runs[i].start > whole) i--;
+    const r = this.runs[i];
+    const k = Math.min(Math.floor((whole - r.start) / r.len + 1e-12), Number.isFinite(r.count) ? r.count - 1 : Infinity);
+    return { bar: r.bar + k, within: whole - (r.start + k * r.len) };
   }
 }
 
@@ -144,7 +177,8 @@ export function gridLines(vp, widthPx, tempo, meters) {
     const m = meters.meterAtBar(bar);
     const beat = 1 / m.den;
     const beatPx = (tempo.samplesAt(bw + beat) - tempo.samplesAt(bw)) / vp.spp;
-    for (let k = 0; k < m.num; k++) {
+    const beatsHere = Math.max(1, Math.min(m.num, Math.round(meters.barLength(bar) / beat)));
+    for (let k = 0; k < beatsHere; k++) {
       const w = bw + k * beat;
       const x = sampleToX(vp, tempo.samplesAt(w));
       if (x < -1 || x > widthPx + 1) continue;
@@ -212,8 +246,8 @@ export function snapSample(vp, widthPx, tempo, meters, sample, thresholdPx = 8) 
  * (`bar` = la mesure qui le contient, `midBar` vrai). `bar` est numéroté à partir de 1.
  */
 export function buildMarkers(project) {
-  const tempo = new TempoMap(project.tempo_map, project.sample_rate);
-  const meters = new MeterMap(project.meters);
+  const tempo = new TempoMap(project.tempo_steps?.length ? project.tempo_steps : project.tempo_map, project.sample_rate);
+  const meters = new MeterMap(project.meters, project.short_bars);
   const list = [];
   const at = (whole, bar, midBar) => {
     let m = list.find((x) => x.whole === whole && x.midBar === midBar);
@@ -228,7 +262,7 @@ export function buildMarkers(project) {
     const whole = frac(t.pos);
     const { bar, within } = meters.locate(whole);
     const m = at(within < 1e-9 ? meters.barStart(bar) : whole, bar + 1, within >= 1e-9);
-    m.tempo = { bpm: t.num / t.den, pos: t.pos };
+    m.tempo = { bpm: t.num / t.den, pos: t.pos, ramp: !!t.ramp };
   }
   return list.sort((a, b) => a.whole - b.whole);
 }
@@ -236,7 +270,35 @@ export function buildMarkers(project) {
 /** Texte d'un marqueur : « ♩ = 90 · 3/4 » (seulement ce qui change à cet endroit). */
 export function markerLabel(m) {
   const parts = [];
-  if (m.tempo) parts.push(`♩ = ${Math.round(m.tempo.bpm * 100) / 100}`);
+  if (m.tempo) parts.push(`♩ = ${Math.round(m.tempo.bpm * 100) / 100}${m.tempo.ramp ? " ↘" : ""}`);
   if (m.meter) parts.push(`${m.meter.num}/${m.meter.den}`);
   return parts.join(" · ");
+}
+
+
+/**
+ * Les paliers de tempo effectifs d'une liste de changements : chaque changement `ramp` glisse de son tempo à celui du suivant par paliers
+ * de 1/16 de ronde (2 à 256 paliers), comme `TempoMap` côté Rust. Sert au faux moteur ; l'hôte envoie `tempo_steps` tout fait.
+ */
+export function expandTempoRamps(changes) {
+  const list = [...changes].sort((a, b) => frac(a.pos) - frac(b.pos));
+  if (!list.some((c) => c.ramp)) return [];
+  const out = [];
+  list.forEach((c, i) => {
+    out.push({ pos: c.pos, num: c.num, den: c.den });
+    const next = list[i + 1];
+    if (!c.ramp || !next) return;
+    const start = frac(c.pos);
+    const len = frac(next.pos) - start;
+    const n = Math.max(2, Math.min(256, Math.floor(len * 16)));
+    const a = c.num / c.den;
+    const b = next.num / next.den;
+    for (let j = 1; j < n; j++) {
+      const bpm = Math.round((a + ((b - a) * j) / n) * 1000);
+      const w = start + (len * j) / n;
+      const d = 3840;
+      out.push({ pos: [Math.round(w * d), d], num: bpm, den: 1000, ramp: false });
+    }
+  });
+  return out;
 }

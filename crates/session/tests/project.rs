@@ -273,3 +273,29 @@ fn a_version_9_file_without_the_new_fields_still_loads() {
     assert_eq!(hash(&back), hash(&s));
     assert_eq!(CURRENT_VERSION, 23);
 }
+
+#[test]
+fn ramping_tempos_and_shortened_bars_survive_saving_and_loading_and_stay_out_of_old_files() {
+    use daw_core_types::time::{Frac, Meter, Tempo};
+    let f = |n, d| Frac::new(n, d).unwrap();
+    let (mut s, mem) = build();
+    // Un fichier sans tronçon progressif ni mesure raccourcie n'écrit aucun de ces champs.
+    let (plain, _) = s.to_json(SR).unwrap();
+    assert!(!plain.contains("\"ramp\"") && !plain.contains("short_bars"), "champs facultatifs absents quand inutiles");
+    s.set_tempo(f(2, 1), Tempo::bpm(60).unwrap()).unwrap();
+    s.set_tempo_ramp(Frac::ZERO, true).unwrap();
+    s.set_meter_at(3, 3, Meter::new(3, 4).unwrap()).unwrap();
+    let (json, _) = s.to_json(SR).unwrap();
+    assert!(json.contains("\"ramp\": true") && json.contains("short_bars"));
+    let (back, _) = Session::from_json(&json, &mem).unwrap();
+    assert_eq!(back.tempo_map(), s.tempo_map(), "tempo, tronçon progressif et paliers générés identiques");
+    assert_eq!(back.meter_map(), s.meter_map(), "chiffrages et mesure raccourcie identiques");
+    assert!(back.tempo_map().is_ramp(Frac::ZERO));
+    assert_eq!(back.meter_map().short_bars(), s.meter_map().short_bars());
+    assert_eq!(back.to_json(SR).unwrap().0, json, "réécriture identique");
+    assert_eq!(hash(&back), hash(&s), "même son");
+    // Un tronçon progressif sans tempo après lui est refusé à la lecture.
+    let mut v: Value = serde_json::from_str(&plain).unwrap();
+    v["tempo_map"][0]["ramp"] = json!(true);
+    assert!(Session::from_json(&v.to_string(), &mem).is_err());
+}

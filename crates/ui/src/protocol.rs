@@ -315,7 +315,9 @@ pub enum Command {
     /// décimales au plus. Les notes MIDI et l'automation suivent (elles sont en temps musical), pas les clips audio. Annulable.
     SetTempo { bpm: f64, at_bar: u32 },
     /// Change le chiffrage à partir de la mesure `at_bar` : `num` temps de `1/den` de ronde (`den` : 1, 2, 4, 8, 16 ou 32). Annulable.
-    SetMeter { num: u32, den: u32, at_bar: u32 },
+    /// `at_beat` (≥ 2, absent = début de mesure) : le chiffrage change **au milieu** de la mesure `at_bar`, au temps `at_beat` : cette mesure
+    /// est raccourcie à ses temps d'avant et le nouveau chiffrage commence à la mesure suivante.
+    SetMeter { num: u32, den: u32, at_bar: u32, #[serde(default)] at_beat: Option<u32> },
     /// Pose la courbe d'automation de `node` pour `target` (remplace la précédente ; sans point : la supprime). `mode` : `read`,
     /// `trim` (le fader s'ajoute à la courbe) ou `off` ; absent : on garde celui de la courbe existante (`read` pour une neuve).
     /// Positions en fractions de ronde `[n, d]` strictement croissantes ; valeurs : gain et niveau d'envoi de 0 à 4 (linéaire),
@@ -379,6 +381,9 @@ pub enum Command {
     /// Supprime le changement de tempo posé à la position `pos` (fraction de ronde `[n, d]`, celle du marqueur dans `project.tempo_map`).
     /// Le tempo initial ne se supprime pas. Annulable.
     RemoveTempo { pos: [u64; 2] },
+    /// Rend progressif (`on`) ou constant le changement de tempo posé à `pos` : le tempo glisse jusqu'au changement suivant, par paliers de
+    /// 1/16 de ronde. Annulable ; refusé s'il n'y a pas de changement à `pos`, ou pas de changement après lui.
+    SetTempoRamp { pos: [u64; 2], on: bool },
     /// Supprime le changement de chiffrage posé à la mesure `at_bar` (≥ 2). Annulable.
     RemoveMeter { at_bar: u32 },
     /// Réglages du métronome (tous donnés à chaque fois) : `enabled` allume le clic ; `only_recording` ne le fait sonner que pendant
@@ -589,6 +594,7 @@ impl Command {
             Command::SetMeter { .. } => "set_meter",
             Command::SetMetronome { .. } => "set_metronome",
             Command::RemoveTempo { .. } => "remove_tempo",
+            Command::SetTempoRamp { .. } => "set_tempo_ramp",
             Command::SetLane { .. } => "set_lane",
             Command::SetLaneMode { .. } => "set_lane_mode",
             Command::SetWriteMode { .. } => "set_write_mode",
@@ -763,13 +769,14 @@ impl Command {
                 let (lo, hi) = match target {
                     LaneTarget::Gain | LaneTarget::Send { .. } => (0.0, 4.0),
                     LaneTarget::Pan => (-1.0, 1.0),
+                    LaneTarget::Mute => (0.0, 1.0),
                     LaneTarget::Insert { .. } => (f64::MIN, f64::MAX),
                 };
                 let mut last: Option<f64> = None;
                 for p in points {
                     let pos = p.pos[0] as f64 / p.pos[1].max(1) as f64;
-                    if p.pos[1] == 0 || !p.value.is_finite() || p.value < lo || p.value > hi || last.is_some_and(|l| pos <= l) || !matches!(p.curve.as_str(), "linear" | "step") {
-                        return Err("set_lane : points à positions strictement croissantes (fractions valides), valeurs dans la plage de la cible, courbe linear ou step".into());
+                    if p.pos[1] == 0 || !p.value.is_finite() || p.value < lo || p.value > hi || last.is_some_and(|l| pos <= l) || !matches!(p.curve.as_str(), "linear" | "step" | "smooth" | "slow" | "fast") {
+                        return Err("set_lane : points à positions strictement croissantes (fractions valides), valeurs dans la plage de la cible, courbe linear, step, smooth, slow ou fast".into());
                     }
                     last = Some(pos);
                 }
@@ -854,6 +861,12 @@ impl Command {
                 }
                 Ok(())
             }
+            Command::SetTempoRamp { pos, .. } => {
+                if pos[1] == 0 {
+                    return Err("set_tempo_ramp : dénominateur nul".into());
+                }
+                Ok(())
+            }
             Command::RemoveTempo { pos } => {
                 if pos[1] == 0 {
                     return Err("remove_tempo : dénominateur nul".into());
@@ -873,7 +886,10 @@ impl Command {
                 }
                 Ok(())
             }
-            Command::SetMeter { num, den, at_bar } => {
+            Command::SetMeter { num, den, at_bar, at_beat } => {
+                if at_beat.is_some_and(|b| b == 0 || b > 64) {
+                    return Err("set_meter : at_beat de 1 à 64".into());
+                }
                 if !(1..=32).contains(num) || !matches!(den, 1 | 2 | 4 | 8 | 16 | 32) {
                     return Err("set_meter : num de 1 à 32, den parmi 1, 2, 4, 8, 16, 32".into());
                 }
@@ -1237,6 +1253,8 @@ pub struct TempoChange {
     pub pos: [u64; 2],
     pub num: u32,
     pub den: u32,
+    /// Le tempo glisse jusqu'au changement suivant (accélérando ou ralentendo).
+    pub ramp: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1244,6 +1262,13 @@ pub struct MeterChange {
     pub bar: u32,
     pub num: u32,
     pub den: u32,
+}
+
+/// Une mesure raccourcie (changement de chiffrage en milieu de mesure) : son numéro (à partir de 0) et sa longueur en rondes `[n, d]`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShortBar {
+    pub bar: u32,
+    pub len: [u64; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1370,6 +1395,8 @@ impl ClipInfo {
 pub enum LaneTarget {
     Gain,
     Pan,
+    /// Muet automatisé : 0 = entendu, 1 = muet.
+    Mute,
     /// Niveau de l'envoi du nœud vers `to` (`0` = sortie principale).
     Send { to: u32 },
     /// Paramètre `param` du plugin `insert`.
@@ -1574,7 +1601,14 @@ pub struct ProjectInfo {
     pub audio: Option<AudioStatus>,
     pub sample_rate: u32,
     pub tempo_map: Vec<TempoChange>,
+    /// Les paliers de tempo effectifs, générés par les tronçons progressifs compris (vide sans tronçon progressif) : c'est avec eux que la page
+    /// convertit temps musical et échantillons.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tempo_steps: Vec<TempoChange>,
     pub meters: Vec<MeterChange>,
+    /// Mesures raccourcies (absent sans changement de chiffrage en milieu de mesure).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub short_bars: Vec<ShortBar>,
     pub latency_samples: u32,
     /// Fondus enchaînés automatiques activés.
     pub auto_crossfade: bool,

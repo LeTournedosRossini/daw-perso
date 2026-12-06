@@ -19,7 +19,7 @@ use daw_session::{ClipId, MEvent, MKind, MLane, MNote, MPoint, MidiClipId, MidiT
 
 use crate::prefs::{self, Prefs, Runtime};
 use crate::project_io::{self, PluginEntry, UiInput, UiMeta};
-use crate::protocol::{AudioStatus, AuxPortInfo, DynamicsSpec, VelocityCurveSpec, MidiRuleSpec, ReturnGroupsInfo, GroupInfo, SectionDto, LyricDto, StropheDto, MarkerDto, ReturnOutput, ScaleInfo, LaneInfo, LanePoint, LaneTarget, SendInfo, NoteDetail, EventDetail, ClipInfo, Command, CurveSpec, Event, InputSpec, InsertInfo, LoopRange, MeterChange, NodeInfo, NoteInfo, ParamEntry, PluginListing, ProjectInfo, TempoChange, TransportAction};
+use crate::protocol::{AudioStatus, AuxPortInfo, DynamicsSpec, VelocityCurveSpec, MidiRuleSpec, ReturnGroupsInfo, GroupInfo, SectionDto, LyricDto, StropheDto, MarkerDto, ReturnOutput, ScaleInfo, LaneInfo, LanePoint, LaneTarget, SendInfo, NoteDetail, EventDetail, ClipInfo, Command, CurveSpec, Event, InputSpec, InsertInfo, LoopRange, MeterChange, ShortBar, NodeInfo, NoteInfo, ParamEntry, PluginListing, ProjectInfo, TempoChange, TransportAction};
 
 /// Dossier (sous la racine de la sauvegarde automatique) du projet qui n'a pas encore de dossier à lui.
 const UNTITLED_DIR: &str = "sans-titre.daw";
@@ -1098,6 +1098,14 @@ impl Host {
                 self.handle.send(EngineCommand::Midi { node, msg });
                 Vec::new()
             }
+            Command::SetTempoRamp { pos, on } => {
+                if let Some(refused) = self.refuse_while_recording(name) {
+                    return refused;
+                }
+                let Some(at) = Frac::new(pos[0], pos[1]) else { return error("position invalide".into()) };
+                let r = self.session.set_tempo_ramp(at, on);
+                self.finish_edit(name, r)
+            }
             Command::RemoveTempo { pos } => {
                 if let Some(refused) = self.refuse_while_recording(name) {
                     return refused;
@@ -1113,12 +1121,12 @@ impl Host {
                 let r = self.session.remove_meter(at_bar - 1);
                 self.finish_edit(name, r)
             }
-            Command::SetMeter { num, den, at_bar } => {
+            Command::SetMeter { num, den, at_bar, at_beat } => {
                 if let Some(refused) = self.refuse_while_recording(name) {
                     return refused;
                 }
                 let Some(meter) = Meter::new(num, den) else { return error("chiffrage invalide".into()) };
-                let r = self.session.set_meter(at_bar - 1, meter);
+                let r = self.session.set_meter_at(at_bar - 1, at_beat.unwrap_or(1), meter);
                 self.finish_edit(name, r)
             }
             Command::SetTrackDynamics { node, dynamics } => {
@@ -1418,7 +1426,7 @@ impl Host {
                 let mut list = Vec::new();
                 for p in &points {
                     let Some(pos) = Frac::new(p.pos[0], p.pos[1]) else { return error("fraction invalide".into()) };
-                    list.push(MPoint { pos, value: p.value, curve: if p.curve == "step" { AutoCurve::Step } else { AutoCurve::Linear } });
+                    list.push(MPoint { pos, value: p.value, curve: AutoCurve::from_name(&p.curve).unwrap_or(AutoCurve::Linear) });
                 }
                 let r = self.session.set_lane_as(label.as_deref().unwrap_or("Modifier l'automation"), n, MLane { target: t, points: list, mode });
                 self.finish_edit(name, r)
@@ -3018,7 +3026,9 @@ impl Host {
     fn project_event(&self) -> Event {
         let g = self.session.graph();
         let tempo = self.session.tempo_map();
-        let tempo_map = tempo.changes().iter().map(|(p, t)| TempoChange { pos: [p.num(), p.den()], num: t.num(), den: t.den() }).collect();
+        let tempo_map = tempo.changes().iter().map(|(p, t)| TempoChange { pos: [p.num(), p.den()], num: t.num(), den: t.den(), ramp: tempo.is_ramp(*p) }).collect();
+        let tempo_steps: Vec<TempoChange> = if tempo.effective().len() == tempo.changes().len() { Vec::new() } else { tempo.effective().iter().map(|(p, t)| TempoChange { pos: [p.num(), p.den()], num: t.num(), den: t.den(), ramp: false }).collect() };
+        let short_bars: Vec<ShortBar> = self.session.meter_map().short_bars().iter().map(|(b, l)| ShortBar { bar: *b, len: [l.num(), l.den()] }).collect();
         let meters = self.session.meter_map().changes().iter().map(|(bar, m)| MeterChange { bar: *bar, num: m.num(), den: m.den() }).collect();
         // La sortie principale d'abord, puis les pistes et bus dans l'ordre d'affichage.
         let listed: Vec<usize> = std::iter::once(0).chain(self.session.display_order().iter().map(|n| n.0 as usize)).collect();
@@ -3133,7 +3143,7 @@ impl Host {
                     }).map(|l| LaneInfo {
                         target: lane_target_back(l.target),
                         mode: lane_mode_name(self.shown_lane_mode(n.id.0, l.target, l.mode)).to_owned(),
-                        points: l.points.iter().map(|p| LanePoint { pos: [p.pos.num(), p.pos.den()], value: p.value, curve: if p.curve == AutoCurve::Step { "step" } else { "linear" }.to_owned() }).collect(),
+                        points: l.points.iter().map(|p| LanePoint { pos: [p.pos.num(), p.pos.den()], value: p.value, curve: p.curve.name().to_owned() }).collect(),
                     }).collect(),
                     output: n.output.map(|o| o.0),
                     phys: n.phys.map(|p| ReturnOutput { first: p.first + 1, stereo: p.stereo, mono: p.mono || !p.stereo }),
@@ -3145,7 +3155,7 @@ impl Host {
                 }
             })
             .collect();
-        Event::Project(ProjectInfo { plugin_windows: self.plugin_windows_docked(), listen: self.bus_listen, audio_outputs: self.audio_outputs, audio_inputs: self.audio_inputs, audio: self.audio_status.as_ref().map(|(driver, rate, buffer)| AudioStatus { driver: driver.clone(), sample_rate: *rate, buffer: *buffer, in_latency: self.driver_latency.map(|l| l.0), out_latency: self.driver_latency.map(|l| l.1) }), sample_rate: self.session.sample_rate(), tempo_map, meters, latency_samples: self.handle.latency_samples(), auto_crossfade: self.auto_crossfade, write_arms: self.write_arm_infos(), midi_devices: self.midi_devices.clone(), groups: self.session.groups().iter().map(|g| GroupInfo { id: g.id, name: g.name.clone(), color: g.color.clone(), offsets: self.group_offset_infos(g.id) }).collect(), nodes })
+        Event::Project(ProjectInfo { plugin_windows: self.plugin_windows_docked(), listen: self.bus_listen, audio_outputs: self.audio_outputs, audio_inputs: self.audio_inputs, audio: self.audio_status.as_ref().map(|(driver, rate, buffer)| AudioStatus { driver: driver.clone(), sample_rate: *rate, buffer: *buffer, in_latency: self.driver_latency.map(|l| l.0), out_latency: self.driver_latency.map(|l| l.1) }), sample_rate: self.session.sample_rate(), tempo_map, tempo_steps, meters, short_bars, latency_samples: self.handle.latency_samples(), auto_crossfade: self.auto_crossfade, write_arms: self.write_arm_infos(), midi_devices: self.midi_devices.clone(), groups: self.session.groups().iter().map(|g| GroupInfo { id: g.id, name: g.name.clone(), color: g.color.clone(), offsets: self.group_offset_infos(g.id) }).collect(), nodes })
     }
 
     /// Crêtes `[min, max]` de `columns` colonnes de la ligne de temps `[from, to[` pour un clip audio.
@@ -3207,6 +3217,7 @@ fn lane_target(t: LaneTarget) -> AutoTarget {
     match t {
         LaneTarget::Gain => AutoTarget::Gain,
         LaneTarget::Pan => AutoTarget::Pan,
+        LaneTarget::Mute => AutoTarget::Mute,
         LaneTarget::Send { to } => AutoTarget::SendGain { to: NodeId(to) },
         LaneTarget::Insert { insert, param } => AutoTarget::InsertParam { insert, param },
     }
@@ -3216,6 +3227,7 @@ fn lane_target_back(t: AutoTarget) -> LaneTarget {
     match t {
         AutoTarget::Gain => LaneTarget::Gain,
         AutoTarget::Pan => LaneTarget::Pan,
+        AutoTarget::Mute => LaneTarget::Mute,
         AutoTarget::SendGain { to } => LaneTarget::Send { to: to.0 },
         AutoTarget::InsertParam { insert, param } => LaneTarget::Insert { insert, param },
     }

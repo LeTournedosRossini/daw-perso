@@ -1177,6 +1177,19 @@ impl Session {
         self.set_timing("Changer le tempo", |t| t.tempo.set_tempo(at, tempo))
     }
 
+    /// Rend progressif (accélérando ou ralentendo) le changement de tempo posé à `at` : le tempo glisse jusqu'à celui du changement suivant.
+    /// Refusé : pas de changement à cette position, ou pas de changement après lui (pour l'activer).
+    pub fn set_tempo_ramp(&mut self, at: Frac, on: bool) -> Result<(), SessionError> {
+        if self.timing.tempo.is_ramp(at) == on {
+            return if on || self.timing.tempo.changes().iter().any(|(p, _)| *p == at) { Ok(()) } else { Err(SessionError::Edit(EditError::OutOfRange)) };
+        }
+        let mut probe = self.timing.tempo.clone();
+        probe.set_ramp(at, on).map_err(|_| SessionError::Edit(EditError::OutOfRange))?;
+        self.set_timing(if on { "Tempo progressif" } else { "Tempo constant" }, |t| {
+            let _ = t.tempo.set_ramp(at, on);
+        })
+    }
+
     pub fn remove_tempo(&mut self, at: Frac) -> Result<(), SessionError> {
         if at == Frac::ZERO || !self.timing.tempo.changes().iter().any(|(p, _)| *p == at) {
             return Err(SessionError::Edit(EditError::OutOfRange));
@@ -1192,6 +1205,25 @@ impl Session {
         }
         self.set_timing("Supprimer un changement de chiffrage", |t| {
             t.meters.remove_meter(bar);
+            // Un chiffrage venu d'un changement en milieu de mesure : la mesure d'avant retrouve sa longueur normale.
+            t.meters.set_short_bar(bar - 1, None);
+        })
+    }
+
+    /// Change le chiffrage **au temps `beat` (à partir de 1) de la mesure `bar`** : la mesure est raccourcie à ses `beat − 1` premiers temps et
+    /// le nouveau chiffrage commence à la mesure suivante (qui garde son numéro : `bar + 1`). `beat` = 1 : comme `set_meter` (début de mesure).
+    pub fn set_meter_at(&mut self, bar: u32, beat: u32, meter: Meter) -> Result<(), SessionError> {
+        if beat <= 1 {
+            return self.set_meter(bar, meter);
+        }
+        let cur = self.timing.meters.meter_at_bar(bar);
+        if beat > cur.num() {
+            return Err(SessionError::Edit(EditError::OutOfRange));
+        }
+        let len = cur.beat_len().checked_mul_int(u64::from(beat - 1)).ok_or(SessionError::TimeOverflow)?;
+        self.set_timing("Changer le chiffrage en milieu de mesure", |t| {
+            t.meters.set_short_bar(bar, Some(len));
+            t.meters.set_meter(bar + 1, meter);
         })
     }
 

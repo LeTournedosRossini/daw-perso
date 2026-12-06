@@ -123,8 +123,8 @@ engine.send({ type: "get_chord_catalog" });
 
 function applyProject(p) {
   state.project = p;
-  state.tempo = new TempoMap(p.tempo_map, p.sample_rate);
-  state.meters_ = new MeterMap(p.meters);
+  state.tempo = new TempoMap(p.tempo_steps?.length ? p.tempo_steps : p.tempo_map, p.sample_rate);
+  state.meters_ = new MeterMap(p.meters, p.short_bars);
 }
 
 let uiDirty = true;

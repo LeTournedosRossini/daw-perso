@@ -216,6 +216,10 @@ struct NodeC {
     /// Courbes de gain et de panoramique : elles remplacent le réglage manuel.
     auto_gain: Option<AutoLane>,
     auto_pan: Option<AutoLane>,
+    /// Courbe de muet (`AutoTarget::Mute`) et son lisseur : 1 = entendu, 0 = muet.
+    auto_mute: Option<AutoLane>,
+    mute_aud: Smoother,
+    mute_ramp: u32,
     auto_params: Vec<ParamAuto>,
     /// Notes du bloc re-datées pour une tranche (effets automatisés seulement).
     chunk_events: Vec<MidiEvent>,
@@ -835,13 +839,20 @@ impl NodeC {
     /// Gain, panoramique et mute appliqués sur place.
     fn fader(&mut self, pos: u64, n: usize) {
         let (l, r) = (&mut self.l[..n], &mut self.r[..n]);
-        if self.auto_gain.is_some() || self.auto_pan.is_some() {
+        if self.auto_gain.is_some() || self.auto_pan.is_some() || self.auto_mute.is_some() {
             for j in 0..n {
                 let t = pos + j as u64;
                 // Le lisseur de gain ne porte que mute/solo quand le gain est automatisé.
                 let mut g = self.gain.next();
                 if let Some(lane) = &self.auto_gain {
                     g *= lane.value_at(t) as f32;
+                }
+                if let Some(lane) = &self.auto_mute {
+                    let want = if lane.value_at(t) >= 0.5 { 0.0 } else { 1.0 };
+                    if self.mute_aud.target() != want {
+                        self.mute_aud.set_target(want, self.mute_ramp);
+                    }
+                    g *= self.mute_aud.next();
                 }
                 let p = match &self.auto_pan {
                     Some(lane) if lane.mode == AutoMode::Trim => (lane.value_at(t) as f32 + self.pan.next()).clamp(-1.0, 1.0),
@@ -1155,6 +1166,9 @@ impl CompiledGraph {
                 invert: d.params.invert,
                 auto_gain: d.automation.iter().find(|l| l.target == AutoTarget::Gain && l.mode != AutoMode::Off).cloned(),
                 auto_pan: d.automation.iter().find(|l| l.target == AutoTarget::Pan && l.mode != AutoMode::Off).cloned(),
+                auto_mute: d.automation.iter().find(|l| l.target == AutoTarget::Mute && l.mode != AutoMode::Off).cloned(),
+                mute_aud: Smoother::new(1.0),
+                mute_ramp: ramp_frames(sample_rate),
                 auto_params: d
                     .automation
                     .iter()

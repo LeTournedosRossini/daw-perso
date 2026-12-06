@@ -128,10 +128,10 @@ export class Headers {
       <div class="body">
         <div class="title"><span class="name"></span><button class="x" title="Replier la voie d'automation" aria-label="Replier la voie d'automation">✕</button></div>
         <select class="target" aria-label="Paramètre automatisé"></select>
-        <div class="ctl"><select class="mode" aria-label="Mode de la courbe">${LANE_MODES.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select><button class="clear" title="Supprimer la courbe de ce paramètre">Effacer</button></div>
+        <div class="ctl"><select class="mode" aria-label="Mode de la courbe">${LANE_MODES.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select><button class="clear" title="Supprimer la courbe de ce paramètre">Effacer</button><button class="cpy" title="Copier les points de la courbe (ceux de la boucle si elle est posée)">Copier</button><button class="pst" title="Coller les points copiés à la tête de lecture">Coller</button></div>
       </div>`;
     const q = (s) => root.querySelector(s);
-    const refs = { name: q(".name"), target: q(".target"), mode: q(".mode"), clear: q(".clear"), sig: "" };
+    const refs = { name: q(".name"), target: q(".target"), mode: q(".mode"), clear: q(".clear"), cpy: q(".cpy"), pst: q(".pst"), sig: "" };
     refs.name.textContent = `Automation — ${node.name}`;
     q(".x").addEventListener("click", () => this.automation.toggle(node.id));
     refs.target.addEventListener("change", () => {
@@ -149,6 +149,12 @@ export class Headers {
       const t = this.automation.target(node.id);
       if (this.automation.lane(node.id, t)) this.client.send({ type: "set_lane", node: node.id, target: t, points: [], label: "Supprimer l'automation" });
     });
+    refs.cpy.addEventListener("click", () => {
+      const n = this.automation.copyLane(node.id);
+      refs.cpy.textContent = n ? `Copié (${n})` : "Rien à copier";
+      setTimeout(() => (refs.cpy.textContent = "Copier"), 1400);
+    });
+    refs.pst.addEventListener("click", () => this.automation.pasteLane(node.id));
     this.el.append(root);
     this.laneRows.set(node.id, { root, refs });
   }
@@ -161,7 +167,7 @@ export class Headers {
     const target = ed.target(node.id);
     const key = (t) => (t.kind === "send" ? `send:${t.to}` : t.kind === "insert" ? `insert:${t.insert}:${t.param}` : t.kind);
     const has = (t) => !!ed.lane(node.id, t);
-    const opts = [{ v: "gain", t: { kind: "gain" } }, { v: "pan", t: { kind: "pan" } }];
+    const opts = [{ v: "gain", t: { kind: "gain" } }, { v: "pan", t: { kind: "pan" } }, { v: "mute", t: { kind: "mute" } }];
     for (const s of node.sends) opts.push({ v: `send:${s.to}`, t: { kind: "send", to: s.to } });
     for (const i of node.inserts) {
       opts.push({ v: `insert:${i.id}`, t: null, label: `${i.name} — choisir un paramètre…` });
@@ -178,6 +184,8 @@ export class Headers {
     const mode = ed.mode(node.id, target);
     if (document.activeElement !== refs.mode) refs.mode.value = mode;
     refs.clear.disabled = !has(target);
+    refs.cpy.disabled = !has(target);
+    refs.pst.disabled = !this.state.autoClip;
     row.root.classList.toggle("armed", !!ed.writeMode(node.id, target));
   }
 

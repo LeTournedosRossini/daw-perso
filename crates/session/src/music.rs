@@ -138,9 +138,9 @@ impl MLane {
         let (a, b) = (&self.points[i - 1], &self.points[i]);
         match a.curve {
             AutoCurve::Step => a.value,
-            AutoCurve::Linear => {
+            c => {
                 let (span, at) = (b.pos.checked_sub(a.pos).map_or(1.0, |f| f.as_f64()), pos.checked_sub(a.pos).map_or(0.0, |f| f.as_f64()));
-                a.value + (b.value - a.value) * (at / span)
+                a.value + (b.value - a.value) * c.shape(at / span)
             }
         }
     }

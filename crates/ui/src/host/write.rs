@@ -73,6 +73,7 @@ impl Host {
         match target {
             AutoTarget::Gain => self.nodes.get(node as usize).map(|n| n.gain as f64),
             AutoTarget::Pan => self.nodes.get(node as usize).map(|n| n.pan as f64),
+            AutoTarget::Mute => self.nodes.get(node as usize).map(|n| if n.mute { 1.0 } else { 0.0 }),
             AutoTarget::SendGain { to } => self.session.graph().nodes.get(node as usize)?.sends.iter().find(|s| s.to == to).map(|s| s.gain as f64),
             AutoTarget::InsertParam { insert, param } => self.plugin_values.get(&(insert, param)).copied().or_else(|| self.plugin_handle(insert).and_then(|ph| ph.param_value(param))),
         }
@@ -273,6 +274,7 @@ impl Host {
                 let target = match a.target {
                     AutoTarget::Gain => "gain".to_owned(),
                     AutoTarget::Pan => "pan".to_owned(),
+                    AutoTarget::Mute => "mute".to_owned(),
                     AutoTarget::SendGain { to } => format!("send:{}", to.0),
                     AutoTarget::InsertParam { insert, param } => format!("insert:{}:{param}", graph.nodes.get(a.node as usize)?.inserts.iter().position(|i| i.id == insert)?),
                 };
@@ -292,6 +294,7 @@ impl Host {
             let target = match a.target.as_str() {
                 "gain" => Some(AutoTarget::Gain),
                 "pan" => Some(AutoTarget::Pan),
+                "mute" => Some(AutoTarget::Mute),
                 other => {
                     if let Some(to) = other.strip_prefix("send:").and_then(|n| n.parse::<u32>().ok()) {
                         node.filter(|n| n.sends.iter().any(|s| s.to == NodeId(to))).map(|_| AutoTarget::SendGain { to: NodeId(to) })

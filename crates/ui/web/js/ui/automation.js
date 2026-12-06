@@ -1,6 +1,6 @@
 // Voie d'automation : sous une piste, une ligne (même hauteur) où l'on voit et édite la courbe d'un paramètre — volume, panoramique,
 // niveau d'un envoi ou paramètre d'un plugin. Clic dans le vide : ajouter un point ; glisser : déplacer (le temps s'aimante sur la
-// grille visible, Alt pour l'éviter) ; Maj + clic sur un point : palier ↔ ligne ; double-clic ou Suppr : supprimer. Chaque geste
+// grille visible, Alt pour l'éviter) ; Maj + clic sur un point : forme suivante (ligne, S, lent, rapide, palier) ; double-clic ou Suppr : supprimer. Chaque geste
 // est une seule commande `set_lane` (un pas d'annulation).
 
 import { canvasPoint } from "../ui-scale.js";
@@ -9,7 +9,7 @@ import { isWriteMode } from "./gesture.js";
 import { sampleToX, xToSample } from "../time.js";
 import { snapSample } from "../snap.js";
 import { fnum } from "../notes-model.js";
-import { rangeFor, valueToFrac, fracToValue, toPos, insertPoint, movePoint, removePoint, toggleCurve, targetKey, sameTarget, targetLabel, valueText } from "../automation-model.js";
+import { rangeFor, valueToFrac, fracToValue, toPos, insertPoint, movePoint, removePoint, toggleCurve, curveShape, copyLanePoints, pastePoints, targetKey, sameTarget, targetLabel, valueText } from "../automation-model.js";
 
 const PAD = 7; // marge verticale de la zone de tracé (px)
 const HIT = 9; // rayon de saisie d'un point (px)
@@ -111,6 +111,33 @@ export class AutomationEditor {
     if (this.lane(nodeId, target)) this.client.send({ type: "set_lane_mode", node: nodeId, target, mode });
     else this.state.autoMode.set(`${nodeId}|${targetKey(target)}`, mode);
     this.onHeaders?.();
+  }
+
+  /**
+   * Copie les points de la courbe affichée : ceux de la boucle (bande bleue) si elle est posée, sinon toute la courbe. Retourne le nombre
+   * de points copiés (0 : rien à copier). Le presse-papiers est partagé par toutes les voies (on peut coller sur une autre cible).
+   */
+  copyLane(nodeId) {
+    const target = this.target(nodeId);
+    const lane = this.lane(nodeId, target);
+    if (!lane?.points?.length) return 0;
+    const loop = this.state.loop;
+    const w = (s) => toPos(Math.max(0, this.state.tempo.wholeAt(s)));
+    const clip = copyLanePoints(lane.points, target.kind, rangeFor(target, this.param(target)), loop ? w(loop.start) : null, loop ? w(loop.end) : null);
+    this.state.autoClip = clip;
+    this.onHeaders?.();
+    return clip?.points.length ?? 0;
+  }
+
+  /** Colle les points copiés à la tête de lecture, sur la courbe affichée (une seule commande `set_lane` : un pas d'annulation). */
+  pasteLane(nodeId) {
+    const clip = this.state.autoClip;
+    if (!clip) return false;
+    const target = this.target(nodeId);
+    const at = toPos(Math.max(0, this.state.tempo.wholeAt(Math.max(0, this.state.pos ?? 0))));
+    const points = pastePoints(this.lane(nodeId, target)?.points ?? [], clip, at, target.kind, rangeFor(target, this.param(target)));
+    this.#send(nodeId, target, points, "Coller des points");
+    return true;
   }
 
   param(target) {
@@ -243,11 +270,11 @@ export class AutomationEditor {
     this.timeline.onSelection?.();
     if (hit >= 0) {
       this.selected = { node: nodeId, index: hit };
-      if (e.shiftKey) return this.#send(nodeId, target, toggleCurve(points, hit), "Palier / ligne");
+      if (e.shiftKey) return this.#send(nodeId, target, toggleCurve(points, hit), "Forme de la courbe");
       this.drag = { node: nodeId, target, top: r.top, range, points, index: hit, created: false, moved: false };
     } else {
       const { pos, value } = this.#at(e, range, r.top);
-      const ins = insertPoint(points, pos, value);
+      const ins = insertPoint(points, pos, target.kind === "mute" ? (value >= 0.5 ? 1 : 0) : value, target.kind === "mute" ? "step" : "linear");
       this.selected = { node: nodeId, index: ins.index };
       this.drag = { node: nodeId, target, top: r.top, range, points: ins.points, index: ins.index, created: true, moved: true };
     }
@@ -339,7 +366,9 @@ export class AutomationEditor {
     let prev = first;
     for (let i = 1; i < points.length; i++) {
       const q = this.#xy(points[i], range, top);
-      if (points[i - 1].curve === "step") g.lineTo(q.x, prev.y);
+      const cv = points[i - 1].curve;
+      if (cv === "step") g.lineTo(q.x, prev.y);
+      else if (cv === "smooth" || cv === "slow" || cv === "fast") for (let k = 1; k < 16; k++) g.lineTo(prev.x + ((q.x - prev.x) * k) / 16, prev.y + (q.y - prev.y) * curveShape(cv, k / 16));
       g.lineTo(q.x, q.y);
       prev = q;
     }
@@ -354,6 +383,7 @@ export class AutomationEditor {
       g.lineWidth = 1;
       g.beginPath();
       if (p.curve === "step") g.rect(q.x - 4, q.y - 4, 8, 8);
+      else if (p.curve && p.curve !== "linear") (g.moveTo(q.x, q.y - 5.5), g.lineTo(q.x + 5.5, q.y), g.lineTo(q.x, q.y + 5.5), g.lineTo(q.x - 5.5, q.y), g.closePath());
       else g.arc(q.x, q.y, 4.5, 0, Math.PI * 2);
       g.fill();
       g.stroke();

@@ -473,9 +473,9 @@ input[type="range"]:disabled { opacity: 0.45; cursor: default; }
 .lane-head .name { flex: 1; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lane-head .x { width: 22px; height: 20px; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-2); color: inherit; cursor: pointer; font-size: 11px; }
 .lane-head select { min-width: 0; width: 100%; height: 24px; font: inherit; font-size: 11px; color: inherit; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; }
-.lane-head .ctl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
-.lane-head .clear { height: 24px; padding: 0 6px; font-size: 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: inherit; cursor: pointer; }
-.lane-head .clear:disabled { opacity: .4; cursor: default; }
+.lane-head .ctl { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 4px; }
+.lane-head .clear, .lane-head .cpy, .lane-head .pst { height: 24px; padding: 0 6px; font-size: 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: inherit; cursor: pointer; }
+.lane-head .clear:disabled, .lane-head .cpy:disabled, .lane-head .pst:disabled { opacity: .4; cursor: default; }
 .param-chooser input { width: 100%; box-sizing: border-box; margin: 2px 0 6px; }
 .param-chooser .pc-list { max-height: 260px; overflow: auto; display: grid; min-width: 240px; }
 input[type="range"].automated::-webkit-slider-thumb { background: var(--solo); }

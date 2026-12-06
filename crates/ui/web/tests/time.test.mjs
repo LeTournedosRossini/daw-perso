@@ -90,3 +90,79 @@ test("affichage : mesure.temps.tick, temps, décibels", () => {
   assert.equal(formatDb(0), "+0.0");
   assert.equal(formatDb(-6.02), "-6.0");
 });
+
+import { expandTempoRamps } from "../js/time.js";
+import { MockEngine as MockEngineR } from "../js/mock-engine.js";
+
+test("tempo progressif : paliers de 1/16 de ronde, décroissants, jusqu'au tempo suivant ; rien sans tronçon progressif", () => {
+  const plain = [{ pos: [0, 1], num: 120, den: 1 }, { pos: [2, 1], num: 60, den: 1 }];
+  assert.deepEqual(expandTempoRamps(plain), []);
+  const steps = expandTempoRamps([{ ...plain[0], ramp: true }, plain[1]]);
+  assert.ok(steps.length > 20);
+  assert.deepEqual(steps[0], { pos: [0, 1], num: 120, den: 1 });
+  let prev = Infinity;
+  for (const s of steps) { const b = s.num / s.den; assert.ok(b <= prev + 1e-9); prev = b; }
+  assert.equal(steps.at(-1).num / steps.at(-1).den, 60, "arrive exactement au tempo suivant");
+  assert.ok(steps.at(-2).num / steps.at(-2).den > 60, "le dernier palier généré reste au-dessus");
+});
+
+test("faux moteur : set_tempo_ramp pose le drapeau, refuse sans tempo suivant, et publie tempo_steps", () => {
+  const e = new MockEngineR();
+  let p = null;
+  e.on("project", (x) => (p = x));
+  const errs = [];
+  e.on("error", (x) => errs.push(x.message));
+  e.send({ type: "get_project" });
+  assert.deepEqual(p.tempo_steps, []);
+  e.send({ type: "set_tempo_ramp", pos: [0, 1], on: true });
+  assert.equal(errs.length, 1, "pas de tempo après le premier");
+  e.send({ type: "set_tempo", bpm: 60, at_bar: 3 });
+  e.send({ type: "set_tempo_ramp", pos: [0, 1], on: true });
+  assert.equal(p.tempo_map[0].ramp, true);
+  assert.ok(p.tempo_steps.length > p.tempo_map.length);
+  e.send({ type: "set_tempo_ramp", pos: [0, 1], on: false });
+  assert.deepEqual(p.tempo_steps, []);
+});
+
+import { gridLines as gridLinesShort } from "../js/time.js";
+
+test("mesure raccourcie (changement de chiffrage en milieu de mesure) : débuts de mesure, longueur et localisation", () => {
+  // 4/4 ; la mesure 2 (la troisième) raccourcie à 2 temps ; 3/4 à partir de la mesure 3.
+  const m = new MeterMap([{ bar: 0, num: 4, den: 4 }, { bar: 3, num: 3, den: 4 }], [{ bar: 2, len: [1, 2] }]);
+  assert.equal(m.barStart(2), 2);
+  assert.equal(m.barStart(3), 2.5);
+  assert.equal(m.barStart(4), 3.25);
+  assert.equal(m.barLength(2), 0.5);
+  assert.equal(m.barLength(1), 1);
+  assert.deepEqual(m.locate(2.6).bar, 3);
+  assert.ok(Math.abs(m.locate(2.4).within - 0.4) < 1e-9);
+  for (let bar = 0; bar < 8; bar++) assert.equal(m.locate(m.barStart(bar)).bar, bar, `mesure ${bar}`);
+  // Sans mesure raccourcie rien ne change.
+  const plain = new MeterMap([{ bar: 0, num: 4, den: 4 }, { bar: 2, num: 7, den: 8 }]);
+  assert.equal(plain.barStart(3), 2 + 7 / 8);
+  assert.equal(plain.barLength(5), 7 / 8);
+  // La grille ne trace que les temps de la mesure raccourcie.
+  const tempo = new TempoMap([{ pos: [0, 1], num: 120, den: 1 }], 48000);
+  const lines = gridLinesShort({ start: 0, spp: 500 }, 2400, tempo, m).filter((l) => l.kind === "bar" || l.kind === "beat");
+  const xs = lines.map((l) => Math.round(l.x));
+  const barX = (b) => Math.round(tempo.samplesAt(m.barStart(b)) / 500);
+  assert.ok(xs.includes(barX(2)) && xs.includes(barX(3)));
+  const beatsIn2 = lines.filter((l) => l.kind === "beat" && l.x > barX(2) && l.x < barX(3) - 1).length;
+  assert.equal(beatsIn2, 1, "une mesure de 2 temps n'a qu'un temps faible entre ses deux barres");
+});
+
+test("faux moteur : changement de chiffrage au temps 3 de la mesure 2 raccourcit la mesure et pose le chiffrage à la suivante", () => {
+  const e = new MockEngineR();
+  let p = null;
+  e.on("project", (x) => (p = x));
+  const errs = [];
+  e.on("error", (x) => errs.push(x.message));
+  e.send({ type: "get_project" });
+  e.send({ type: "set_meter", num: 3, den: 4, at_bar: 2, at_beat: 3 });
+  assert.deepEqual(p.short_bars, [{ bar: 1, len: [1, 2] }]);
+  assert.ok(p.meters.some((x) => x.bar === 2 && x.num === 3));
+  e.send({ type: "set_meter", num: 3, den: 4, at_bar: 2, at_beat: 9 });
+  assert.equal(errs.length, 1);
+  e.send({ type: "remove_meter", at_bar: 3 });
+  assert.deepEqual(p.short_bars ?? [], []);
+});

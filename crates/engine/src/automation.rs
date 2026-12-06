@@ -26,6 +26,9 @@ pub enum AutoTarget {
     InsertParam { insert: InsertId, param: u32 },
     /// Niveau (gain linéaire ≥ 0) de l'envoi du nœud vers `to`.
     SendGain { to: NodeId },
+    /// Muet de la piste ou du bus : la courbe vaut 0 (entendu) ou 1 (muet) ; ≥ 0,5 = muet. S'ajoute au muet manuel (l'un ou l'autre coupe) ;
+    /// la transition est lissée sur 5 ms. Un muet automatisé n'a pas de mode Trim : `Read` et `Trim` agissent pareil.
+    Mute,
 }
 
 /// Ce que fait la courbe d'une voie d'automation (comme les modes de Reaper).
@@ -48,6 +51,47 @@ pub enum AutoCurve {
     Linear,
     /// Garde la valeur du point jusqu'au suivant (palier).
     Step,
+    /// Courbe en S : part et arrive doucement (3x² − 2x³).
+    Smooth,
+    /// Démarre lentement puis accélère (x²).
+    Slow,
+    /// Démarre vite puis ralentit (2x − x²).
+    Fast,
+}
+
+impl AutoCurve {
+    /// Position `x` ∈ [0, 1] d'un point au suivant → avancement de la valeur ∈ [0, 1]. Seulement `+ − ×` : exact, identique partout.
+    #[inline]
+    pub fn shape(self, x: f64) -> f64 {
+        match self {
+            AutoCurve::Linear | AutoCurve::Step => x,
+            AutoCurve::Smooth => x * x * (3.0 - 2.0 * x),
+            AutoCurve::Slow => x * x,
+            AutoCurve::Fast => x * (2.0 - x),
+        }
+    }
+
+    /// Le nom écrit dans le projet et le protocole.
+    pub fn name(self) -> &'static str {
+        match self {
+            AutoCurve::Linear => "linear",
+            AutoCurve::Step => "step",
+            AutoCurve::Smooth => "smooth",
+            AutoCurve::Slow => "slow",
+            AutoCurve::Fast => "fast",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<AutoCurve> {
+        Some(match s {
+            "linear" => AutoCurve::Linear,
+            "step" => AutoCurve::Step,
+            "smooth" => AutoCurve::Smooth,
+            "slow" => AutoCurve::Slow,
+            "fast" => AutoCurve::Fast,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,7 +151,7 @@ impl AutoLane {
         let (a, b) = (&p[i - 1], &p[i]);
         match a.curve {
             AutoCurve::Step => a.value,
-            AutoCurve::Linear => a.value + (b.value - a.value) * ((t - a.time) as f64 / (b.time - a.time) as f64),
+            c => a.value + (b.value - a.value) * c.shape((t - a.time) as f64 / (b.time - a.time) as f64),
         }
     }
 }

@@ -70,6 +70,9 @@ struct FileDto {
     pdc: bool,
     tempo_map: Vec<TempoChangeDto>,
     meters: Vec<MeterChangeDto>,
+    /// Mesures raccourcies (champ facultatif : absent = aucune).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    short_bars: Vec<ShortBarDto>,
     assets: Vec<AssetDto>,
     nodes: Vec<NodeDto>,
     /// Piste d'accords au format `flibuste-carte` (objet JSON), absente si elle est vide.
@@ -202,6 +205,9 @@ struct TempoChangeDto {
     pos: FracDto,
     num: u32,
     den: u32,
+    /// Le tempo glisse jusqu'au changement suivant (champ facultatif : absent = faux).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ramp: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,6 +215,13 @@ struct MeterChangeDto {
     bar: u32,
     num: u32,
     den: u32,
+}
+
+/// Une mesure raccourcie (changement de chiffrage en milieu de mesure) : son numéro et sa longueur en rondes.
+#[derive(Serialize, Deserialize)]
+struct ShortBarDto {
+    bar: u32,
+    len: FracDto,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -777,6 +790,7 @@ impl Session {
                         let target = match l.target {
                             AutoTarget::Gain => "gain".to_owned(),
                             AutoTarget::Pan => "pan".to_owned(),
+                            AutoTarget::Mute => "mute".to_owned(),
                             AutoTarget::SendGain { to } => format!("send:{}", to.0),
                             // Un plugin est désigné par sa place dans la chaîne du nœud (les identifiants changent à chaque ouverture).
                             // Une courbe dont le plugin a disparu (conservée pour l'annulation) n'est pas enregistrée.
@@ -785,7 +799,7 @@ impl Session {
                         let points = l
                             .points
                             .iter()
-                            .map(|p| PointDto { pos: frac_to(p.pos), value: p.value, curve: match p.curve { AutoCurve::Linear => "linear", AutoCurve::Step => "step" }.to_owned() })
+                            .map(|p| PointDto { pos: frac_to(p.pos), value: p.value, curve: p.curve.name().to_owned() })
                             .collect();
                         Some(LaneDto { target, mode: mode_name(l.mode).to_owned(), points })
                     })
@@ -796,8 +810,9 @@ impl Session {
             version: CURRENT_VERSION,
             sample_rate,
             pdc: self.graph.pdc,
-            tempo_map: self.timing.tempo.changes().iter().map(|(p, t)| TempoChangeDto { pos: frac_to(*p), num: t.num(), den: t.den() }).collect(),
+            tempo_map: self.timing.tempo.changes().iter().map(|(p, t)| TempoChangeDto { pos: frac_to(*p), num: t.num(), den: t.den(), ramp: self.timing.tempo.is_ramp(*p) }).collect(),
             meters: self.timing.meters.changes().iter().map(|(b, m)| MeterChangeDto { bar: *b, num: m.num(), den: m.den() }).collect(),
+            short_bars: self.timing.meters.short_bars().iter().map(|(b, l)| ShortBarDto { bar: *b, len: frac_to(*l) }).collect(),
             assets: self.assets.iter().enumerate().map(|(i, (d, p))| AssetDto { id: i as u32, path: p.clone(), frames: d.len(), channels: d.channel_count() as u8 }).collect(),
             nodes,
             chord_track: if self.chords.is_empty() { None } else { serde_json::from_str(&self.chords.to_carte_json("")).ok() },
@@ -931,6 +946,12 @@ impl Session {
                 None => return Err(bad("le premier tempo doit être à la position 0")),
             }
         }
+        // Les tronçons progressifs, une fois tous les changements posés (un palier suivant doit exister).
+        if let Some(m) = tempo.as_mut() {
+            for c in file.tempo_map.iter().filter(|c| c.ramp) {
+                m.set_ramp(frac_from(c.pos)?, true).map_err(|_| bad("tempo progressif sans changement de tempo après lui"))?;
+            }
+        }
         let mut meters: Option<MeterMap> = None;
         for c in &file.meters {
             let m = Meter::new(c.num, c.den).ok_or_else(|| bad("chiffrage invalide"))?;
@@ -938,6 +959,13 @@ impl Session {
                 None if c.bar == 0 => meters = Some(MeterMap::new(m)),
                 Some(map) => map.set_meter(c.bar, m),
                 None => return Err(bad("le premier chiffrage doit être à la mesure 0")),
+            }
+        }
+        if let Some(map) = meters.as_mut() {
+            for sb in &file.short_bars {
+                if !map.set_short_bar(sb.bar, Some(frac_from(sb.len)?)) {
+                    return Err(bad("mesure raccourcie invalide"));
+                }
             }
         }
         let timing = Timing { tempo: tempo.ok_or_else(|| bad("carte des tempos vide"))?, meters: meters.ok_or_else(|| bad("carte des chiffrages vide"))? };
@@ -961,6 +989,7 @@ impl Session {
                 let target: Result<AutoTarget, (usize, u32)> = match l.target.as_str() {
                     "gain" => Ok(AutoTarget::Gain),
                     "pan" => Ok(AutoTarget::Pan),
+                    "mute" => Ok(AutoTarget::Mute),
                     other => {
                         if let Some(to) = other.strip_prefix("send:").and_then(|n| n.parse::<u32>().ok()) {
                             Ok(AutoTarget::SendGain { to: NodeId(to) })
@@ -976,11 +1005,7 @@ impl Session {
                     .points
                     .iter()
                     .map(|p| {
-                        let curve = match p.curve.as_str() {
-                            "linear" => AutoCurve::Linear,
-                            "step" => AutoCurve::Step,
-                            other => return Err(ProjectError::Parse(format!("courbe inconnue : {other}"))),
-                        };
+                        let curve = AutoCurve::from_name(&p.curve).ok_or_else(|| ProjectError::Parse(format!("courbe inconnue : {}", p.curve)))?;
                         Ok(MPoint { pos: frac_from(p.pos)?, value: p.value, curve })
                     })
                     .collect::<Result<Vec<_>, ProjectError>>()?;
